@@ -1,9 +1,10 @@
-"""Native Wayland ext-data-control-v1 clipboard watcher, multi-MIME writer, and ydotool paste engine."""
+"""Native Wayland ext-data-control-v1 clipboard watcher (auto-reconnecting, burst-debounced) & multi-MIME server."""
 
 from __future__ import annotations
 
 import array
 from collections.abc import Callable
+import hashlib
 import os
 import select
 import shutil
@@ -33,6 +34,9 @@ SKIP_MIMES = frozenset(
 _IMAGE_MIME_PRIORITY = ("image/png", "image/jpeg", "image/webp", "image/bmp")
 _TEXT_MIME_PRIORITY = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")
 _HTML_MIMES = ("text/html", "text/html;charset=utf-8")
+
+# Suppress double-emit bursts from Chromium/Electron/LibreOffice on a single Ctrl+C
+_BURST_DEBOUNCE_S = 0.28
 
 
 def _wl_str(s: str) -> bytes:
@@ -142,20 +146,24 @@ def _wl_copy_fallback(mime: str, data: bytes) -> bool:
 
 
 class WaylandClipboardClient:
-    """Persistent native ext-data-control-v1 Wayland clipboard watcher & multi-MIME source server."""
+    """Auto-reconnecting native ext-data-control-v1 Wayland clipboard watcher & multi-MIME server."""
 
     def __init__(
         self,
         on_text_copied: Callable[[str, str | None], None],
         on_image_copied: Callable[[bytes, str], None],
+        should_seed_initial: Callable[[], bool] | None = None,
     ) -> None:
         self._on_text = on_text_copied
         self._on_image = on_image_copied
+        self._should_seed_initial = should_seed_initial
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._sock: socket.socket | None = None
         self._send_lock = threading.Lock()
+        self._burst_lock = threading.Lock()
+        self._last_capture: tuple[str, float] = ("", 0.0)
         self._next_id = 10
         self._device_id = 0
         self._manager_id = 0
@@ -173,7 +181,7 @@ class WaylandClipboardClient:
             return self._active
         self._stop.clear()
         self._ready.clear()
-        self._thread = threading.Thread(target=self._run_loop, daemon=True, name="klippie-wl-clip")
+        self._thread = threading.Thread(target=self._supervisor_loop, daemon=True, name="klippie-wl-clip")
         self._thread.start()
         self._ready.wait(timeout=2.0)
         return self._active
@@ -212,6 +220,16 @@ class WaylandClipboardClient:
             except OSError:
                 return False
 
+    def _is_burst_duplicate(self, payload: bytes) -> bool:
+        digest = hashlib.blake2b(payload, digest_size=16).hexdigest()
+        now = time.monotonic()
+        with self._burst_lock:
+            prev_digest, prev_t = self._last_capture
+            if digest == prev_digest and (now - prev_t) < _BURST_DEBOUNCE_S:
+                return True
+            self._last_capture = (digest, now)
+            return False
+
     def set_selection(self, mime_map: dict[str, bytes], *, internal: bool = True) -> bool:
         """Publish multi-MIME clipboard selection silently with zero focus grab."""
         if not mime_map:
@@ -222,14 +240,21 @@ class WaylandClipboardClient:
 
         if self._active and self._manager_id and self._device_id:
             with self._send_lock:
+                # Cap live sources at 2 so stale uncancelled sources never accumulate RAM
+                while len(self._sources) >= 2:
+                    old_id = min(self._sources)
+                    self._sources.pop(old_id, None)
+                    try:
+                        assert self._sock is not None
+                        self._sock.sendall(_wl_msg(old_id, 1))  # source.destroy()
+                    except OSError:
+                        break
+
                 src_id = self._alloc_id()
                 self._sources[src_id] = full_map
-                # create_data_source (op 0)
                 buf = bytearray(_wl_msg(self._manager_id, 0, struct.pack("<I", src_id)))
-                # offer(mime) (op 0) for each MIME type
                 for mime in full_map:
                     buf.extend(_wl_msg(src_id, 0, _wl_str(mime)))
-                # device.set_selection(src_id) (op 0)
                 buf.extend(_wl_msg(self._device_id, 0, struct.pack("<I", src_id)))
                 try:
                     assert self._sock is not None
@@ -238,7 +263,6 @@ class WaylandClipboardClient:
                 except OSError:
                     self._sources.pop(src_id, None)
 
-        # Fallback to wl-copy if ext-data-control-v1 is unavailable
         for pref in ("image/png", "text/plain;charset=utf-8", "text/plain"):
             if pref in mime_map:
                 return _wl_copy_fallback(pref, mime_map[pref])
@@ -274,13 +298,12 @@ class WaylandClipboardClient:
         return self.set_selection({mime_type: image_bytes}, internal=True)
 
     def current_clipboard_snapshot(self) -> dict[str, bytes] | None:
-        """Return the last known clipboard payload (for restoring after transient Emoji/Symbol insert)."""
-        if self._sources:
-            # Prefer our own most recently set non-transient selection
-            latest_id = max(self._sources)
-            snap = {k: v for k, v in self._sources[latest_id].items() if k != INTERNAL_MARKER_MIME}
-            if snap:
-                return snap
+        with self._send_lock:
+            if self._sources:
+                latest_id = max(self._sources)
+                snap = {k: v for k, v in self._sources[latest_id].items() if k != INTERNAL_MARKER_MIME}
+                if snap:
+                    return snap
         return dict(self._last_external_mimes) if self._last_external_mimes else None
 
     def _connect_and_bind(self) -> tuple[socket.socket, int, int] | None:
@@ -293,7 +316,6 @@ class WaylandClipboardClient:
         s.connect(sock_path)
         s.settimeout(2.0)
 
-        # wl_display(1).get_registry(2) + sync(3)
         s.sendall(_wl_msg(1, 1, struct.pack("<I", 2)) + _wl_msg(1, 0, struct.pack("<I", 3)))
         globals_map: dict[str, tuple[int, int]] = {}
         buf = b""
@@ -371,18 +393,18 @@ class WaylandClipboardClient:
                 return
 
             max_bytes = int(load_config().get("max_item_bytes", 12 * 1024 * 1024))
+            allow_record = (not initial) or bool(self._should_seed_initial and self._should_seed_initial())
 
-            # Check image first (screenshots / copied images)
+            # Image first (fall through to text if image stream was empty)
             img_mime = next((m for m in _IMAGE_MIME_PRIORITY if m in mime_set), None)
             if img_mime is not None:
                 data = self._receive_offer_mime(offer_id, img_mime, max_bytes)
                 if data:
                     self._last_external_mimes = {img_mime: data}
-                    if not initial:
+                    if allow_record and not self._is_burst_duplicate(data):
                         self._on_image(data, img_mime)
-                return
+                    return
 
-            # Check text / HTML
             html_mime = next((m for m in _HTML_MIMES if m in mime_set), None)
             text_mime = next((m for m in _TEXT_MIME_PRIORITY if m in mime_set), None)
             if html_mime is None and text_mime is None:
@@ -407,14 +429,32 @@ class WaylandClipboardClient:
             if snap:
                 self._last_external_mimes = snap
 
-            if not initial:
+            digest_input = plain_bytes if plain_bytes else html_bytes
+            if allow_record and not self._is_burst_duplicate(digest_input):
                 self._on_text(plain_str, html_str)
         except Exception as exc:
             print(f"[klippie] selection capture error: {exc}", file=sys.stderr, flush=True)
         finally:
             self._destroy_offer(offer_id)
 
-    def _run_loop(self) -> None:
+    def _supervisor_loop(self) -> None:
+        """Keep ext-data-control-v1 connected with automatic backoff reconnect on compositor restarts."""
+        backoff = 0.5
+        first_attempt = True
+        while not self._stop.is_set():
+            connected = self._run_session()
+            if first_attempt:
+                first_attempt = False
+                self._ready.set()
+            if self._stop.is_set():
+                break
+            if connected:
+                backoff = 0.5
+                print("[klippie] Wayland ext-data-control-v1 disconnected; reconnecting...", flush=True)
+            self._stop.wait(timeout=backoff)
+            backoff = min(backoff * 2.0, 5.0)
+
+    def _run_session(self) -> bool:
         conn = None
         try:
             conn = self._connect_and_bind()
@@ -423,19 +463,21 @@ class WaylandClipboardClient:
         if conn is None:
             self._active = False
             self._ready.set()
-            return
+            return False
 
         sock, mgr_id, dev_id = conn
-        self._sock = sock
-        self._manager_id = mgr_id
-        self._device_id = dev_id
+        with self._send_lock:
+            self._sock = sock
+            self._manager_id = mgr_id
+            self._device_id = dev_id
+            self._next_id = 10
+            self._sources.clear()
         self._active = True
         self._ready.set()
 
         offers: dict[int, list[str]] = {}
         buf = b""
         fds_queue: list[int] = []
-        # Skip storing the pre-existing clipboard on startup (only snapshot it for restore)
         startup_deadline = time.monotonic() + 0.35
 
         try:
@@ -472,8 +514,12 @@ class WaylandClipboardClient:
                             offers[offer_id] = []
                         elif op == 1 and len(p) >= 4:  # selection(offer_id)
                             offer_id = struct.unpack_from("<I", p, 0)[0]
-                            if offer_id != 0 and offer_id in offers:
-                                mimes = offers.pop(offer_id)
+                            mimes = offers.pop(offer_id, None) if offer_id != 0 else None
+                            # Destroy any stale unconsumed offers so Wayland server IDs never leak
+                            for stale_id in list(offers):
+                                offers.pop(stale_id, None)
+                                self._destroy_offer(stale_id)
+                            if offer_id != 0 and mimes is not None:
                                 is_initial = time.monotonic() < startup_deadline
                                 threading.Thread(
                                     target=self._handle_selection_offer,
@@ -481,15 +527,15 @@ class WaylandClipboardClient:
                                     daemon=True,
                                     name="klippie-wl-read",
                                 ).start()
-                        elif op == 3 and len(p) >= 4:  # primary_selection(offer_id) — ignore & destroy
+                        elif op == 3 and len(p) >= 4:  # primary_selection(offer_id)
                             prim_id = struct.unpack_from("<I", p, 0)[0]
                             if prim_id != 0:
                                 offers.pop(prim_id, None)
                                 self._destroy_offer(prim_id)
                         elif op == 2:  # finished
-                            return
+                            return True
                     elif oid in offers:
-                        if op == 0 and len(p) >= 4:  # offer(mime_type)
+                        if op == 0 and len(p) >= 4:
                             slen = struct.unpack_from("<I", p, 0)[0]
                             if slen > 0 and 4 + slen <= len(p):
                                 mime = p[4 : 4 + slen - 1].decode("utf-8", "ignore")
@@ -504,7 +550,7 @@ class WaylandClipboardClient:
                                 _write_fd_async(send_fd, data)
                         elif op == 1:  # source.cancelled()
                             self._sources.pop(oid, None)
-                            self._send(_wl_msg(oid, 1))  # source.destroy()
+                            self._send(_wl_msg(oid, 1))
                 buf = buf[off:]
         finally:
             self._active = False
@@ -515,7 +561,9 @@ class WaylandClipboardClient:
                     pass
             with self._send_lock:
                 self._sock = None
+                self._sources.clear()
             try:
                 sock.close()
             except OSError:
                 pass
+        return True

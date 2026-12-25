@@ -6,11 +6,11 @@ A lightweight, **100% offline Windows 11-style clipboard & input panel (`Win + V
 
 Klippie was built alongside [Snippie](https://github.com/TQNL/snippie) after moving from Windows 11 to KDE Plasma 6 Wayland (Kubuntu 26.04 LTS). KDE's built-in Klipper is capable for clipboard storage, but bolting Windows 11's click-to-paste UX onto Klipper required fragile glue around async image loading, SQLite diffs, and non-paste buttons (trash/star/clear).
 
-Klippie (`v1.0.0`) replaces that split with a clean, self-contained PyQt6 Fluent panel built directly on KWin's native Wayland protocols (`ext-data-control-v1` + `LayerShellQt`):
+Klippie (`v1.1.0`) replaces that split with a fast, self-contained PyQt6 Fluent panel built directly on KWin's native Wayland protocols (`ext-data-control-v1` + `LayerShellQt`):
 
-- **Zero Klipper glue or races:** Watches and serves multi-MIME Wayland clipboard selections (`text/html`, `text/plain`, `image/png`) directly over `ext-data-control-v1` with zero focus-grab popups and zero image re-encoding lag.
-- **100% offline:** Includes **Home (`Win + .`)**, **Emoji** (with live search & 6-swatch Fitzpatrick skin tones), **Kaomoji**, **Symbols**, and **Clipboard (`Win + V`)** — intentionally omitting the online GIF tab (zero network calls).
-- **Pixel-faithful Windows 11 26H2 Fluent UI:** `360 × 400` logical px Light/Dark adaptive flyout, `Emoji and more [⊞] [.]` draggable header, fixed `76 px` clipboard cards (3-line hard-clipped text, aspect-fit `#D3D3D3`-backed image thumbs), animated inline horizontal `···` slide-out drawer (*Paste as Text* + *Delete*), in-place pinning (survives *Clear all*), smart placement (AT-SPI caret → mouse cursor → bottom-right), and full keyboard navigation.
+- **Zero Klipper glue or races:** Auto-reconnecting pure-Python `ext-data-control-v1` watcher & multi-MIME server (`text/html`, `text/plain`, `image/png`) with burst duplicate debouncing, stale Wayland offer/source cleanup, atomic blob/thumbnail writes, orphan sweeping, and zero `wl-copy` focus-grab popups.
+- **100% offline:** Includes **Home (`Win + .`)**, **Emoji** (with live search & 6-swatch Fitzpatrick skin tones), **Kaomoji** (auto-shrinking wide pills), **Symbols**, and **Clipboard (`Win + V`)** with on-demand **`Ctrl + F`** instant filtering (text, HTML, and image dimensions) — intentionally omitting the online GIF tab (zero network calls).
+- **Fast & polished Windows 11 Fluent UI:** `360 × 400` logical px Light/Dark adaptive flyout, smooth Wayland `LayerShell` header dragging, `< 1 ms` live cursor placement (with optional AT-SPI caret lookup), lazy-built cached picker tabs & in-memory thumbnail cache, fixed `76 px` clipboard cards (3-line hard-clipped text, aspect-fit `#D3D3D3`-backed image thumbs with dimension/size tooltips), animated inline horizontal `···` slide-out drawer (*Paste as Text* + *Delete*, also accessible via `→` / `←` and layered `Esc`), in-place pinning (survives *Clear all*), and full keyboard navigation directly from search bars.
 
 ## AI Disclosure
 
@@ -31,8 +31,8 @@ klippie --daemon
 
 ### Shortcuts & CLI
 
-- **`Win + V`**: Toggle **Clipboard history** (click any card to paste and close; click `···` for *Paste as Text* / *Delete*; click Pin to protect from *Clear all* and 25-item FIFO eviction).
-- **`Win + .`** / **`Win + ;`**: Toggle **Emoji and more** (type to search emojis, click to insert without polluting Clipboard history).
+- **`Win + V`**: Toggle **Clipboard history** (click or press `Enter` on any card to paste and close; press `Ctrl + F` or click the search icon to filter text/HTML/image dimensions; click `···` or press `→` for *Paste as Text* / *Delete*; click Pin to protect from *Clear all* and 25-item FIFO eviction).
+- **`Win + .`** / **`Win + ;`**: Toggle **Emoji and more** (type to search emojis, use arrow keys directly from the search bar to pick a tile, click or press `Enter` to insert without polluting Clipboard history).
 
 ```bash
 klippie --daemon        # Run warm background daemon

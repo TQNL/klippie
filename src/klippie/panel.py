@@ -1,9 +1,9 @@
-"""Windows 11 26H2 floating 360x400 Fluent panel (header, tabs, sub-nav, drag, keyboard nav)."""
+"""Windows 11 26H2 floating 360x400 Fluent panel (smooth Wayland drag, fast cached tabs, keyboard nav)."""
 
 from __future__ import annotations
 
 from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen, QWheelEvent
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .catalogs import EMOJI_CATEGORIES, KAOMOJI_CATEGORIES, SYMBOL_CATEGORIES
-from .clipboard_tab import ClipboardTab
+from .clipboard_tab import ClipboardTab, evict_thumb_cache
 from .config import load_config, save_config
 from .icons import make_icon
 from .picker_tabs import EmojiTab, HomeTab, KaomojiTab, SymbolsTab
@@ -114,6 +114,19 @@ class _KeycapBadge(QWidget):
         p.end()
 
 
+class _HorizScrollArea(QScrollArea):
+    """Horizontal category strip that translates vertical mouse-wheel ticks into smooth left/right scroll."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y() or event.angleDelta().x()
+        bar = self.horizontalScrollBar()
+        if bar is not None and delta:
+            bar.setValue(bar.value() - int(delta * 0.5))
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+
 class KlippiePanel(QWidget):
     """Exact 360x400 Windows 11 26H2 Clipboard & Input Panel (offline: Home, Emoji, Kaomoji, Symbols, Clipboard)."""
 
@@ -129,8 +142,7 @@ class KlippiePanel(QWidget):
         self._active_tab = "clipboard"
         self._last_pos = QPoint(100, 100)
         self._avail_rect = QRect(0, 0, 1920, 1080)
-        self._drag_origin_global: QPoint | None = None
-        self._drag_origin_pos: QPoint | None = None
+        self._drag_press_local: QPoint | None = None
         self._dismiss_armed = False
         self._suppress_auto_dismiss = False
 
@@ -148,13 +160,13 @@ class KlippiePanel(QWidget):
         self._deactivate_timer.setInterval(100)
         self._deactivate_timer.timeout.connect(self._on_deactivate_timeout)
 
-        # Inner surface container inset by SHADOW_PAD
         root_lay = QVBoxLayout(self)
         root_lay.setContentsMargins(SHADOW_PAD, SHADOW_PAD, SHADOW_PAD, SHADOW_PAD)
         root_lay.setSpacing(0)
 
         self._surface = QWidget(self)
         self._surface.setFixedSize(PANEL_W, PANEL_H)
+        self._surface.setStyleSheet("background: transparent;")
         root_lay.addWidget(self._surface)
 
         sv = QVBoxLayout(self._surface)
@@ -164,6 +176,7 @@ class KlippiePanel(QWidget):
         # 1. Top Header Bar (~36 px): "Emoji and more [⊞] [.]" + × (full drag surface)
         self._header = QWidget(self._surface)
         self._header.setFixedHeight(36)
+        self._header.setCursor(Qt.CursorShape.SizeAllCursor)
         self._header.installEventFilter(self)
         hl = QHBoxLayout(self._header)
         hl.setContentsMargins(16, 4, 6, 0)
@@ -179,14 +192,14 @@ class KlippiePanel(QWidget):
 
         self._close_btn = QPushButton(self._header)
         self._close_btn.setFixedSize(30, 30)
-        self._close_btn.setToolTip("Close")
+        self._close_btn.setToolTip("Close (Esc)")
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._close_btn.clicked.connect(self.dismiss)
         hl.addWidget(self._close_btn)
         sv.addWidget(self._header)
 
-        # 2. Sticky Nav Bar (~42 px) — switches between 5-icon Top Tab Bar and sub-nav (← + categories)
+        # 2. Sticky Nav Bar (~42 px)
         self._nav_stack = QStackedWidget(self._surface)
         self._nav_stack.setFixedHeight(42)
         sv.addWidget(self._nav_stack)
@@ -198,11 +211,11 @@ class KlippiePanel(QWidget):
         tl.setSpacing(8)
         self._top_tab_btns: dict[str, _TabButton] = {}
         tab_specs = (
-            ("home", "Recently used", "tab_home"),
+            ("home", "Recently used (Win+.)", "tab_home"),
             ("emoji", "Emoji", "tab_emoji"),
             ("kaomoji", "Kaomoji", "tab_kaomoji"),
             ("symbols", "Symbols", "tab_symbols"),
-            ("clipboard", "Clipboard history", "tab_clipboard"),
+            ("clipboard", "Clipboard history (Win+V)", "tab_clipboard"),
         )
         for tid, tip, icon_name in tab_specs:
             btn = _TabButton(tip, self._palette, parent=self._top_tabs_bar)
@@ -212,7 +225,7 @@ class KlippiePanel(QWidget):
             tl.addWidget(btn)
             self._top_tab_btns[tid] = btn
         tl.addStretch(1)
-        self._nav_stack.addWidget(self._top_tabs_bar)  # index 0
+        self._nav_stack.addWidget(self._top_tabs_bar)
 
         # 2b. Emoji sub-nav (← + 7 category icons)
         self._emoji_nav = QWidget()
@@ -232,27 +245,26 @@ class KlippiePanel(QWidget):
             el.addWidget(btn)
             self._emoji_cat_btns[cid] = btn
         el.addStretch(1)
-        self._nav_stack.addWidget(self._emoji_nav)  # index 1
+        self._nav_stack.addWidget(self._emoji_nav)
 
-        # 2c. Kaomoji sub-nav (← + scrollable text labels + ▸ button)
+        # 2c & 2d. Scrollable text sub-navs (Kaomoji & Symbols) with bidirectional < > buttons
         self._kaomoji_nav, self._kaomoji_cat_btns, self._kaomoji_back, self._kaomoji_scroll = (
             self._build_text_subnav(
                 [(cid, title) for cid, title, _ in KAOMOJI_CATEGORIES],
                 self._select_kaomoji_cat,
             )
         )
-        self._nav_stack.addWidget(self._kaomoji_nav)  # index 2
+        self._nav_stack.addWidget(self._kaomoji_nav)
 
-        # 2d. Symbols sub-nav (← + scrollable text labels + ▸ button)
         self._symbols_nav, self._symbols_cat_btns, self._symbols_back, self._symbols_scroll = (
             self._build_text_subnav(
                 [(cid, title) for cid, title, _ in SYMBOL_CATEGORIES],
                 self._select_symbol_cat,
             )
         )
-        self._nav_stack.addWidget(self._symbols_nav)  # index 3
+        self._nav_stack.addWidget(self._symbols_nav)
 
-        # 3. Main Content Stack
+        # 3. Main Content Stack (Home, Emoji, Kaomoji, Symbols are lazy-populated on first visit!)
         self._content_stack = QStackedWidget(self._surface)
         sv.addWidget(self._content_stack, 1)
 
@@ -290,6 +302,9 @@ class KlippiePanel(QWidget):
             "symbols": self.symbols_tab,
             "clipboard": self.clipboard_tab,
         }
+        self._tab_themed: dict[str, bool] = {
+            tid: self._palette.is_dark for tid in self._tab_widgets
+        }
         for w in self._tab_widgets.values():
             self._content_stack.addWidget(w)
 
@@ -309,7 +324,16 @@ class KlippiePanel(QWidget):
         back_btn.clicked.connect(lambda: self.switch_tab("home"))
         lay.addWidget(back_btn)
 
-        scroll = QScrollArea(bar)
+        prev_btn = QPushButton(bar)
+        prev_btn.setFixedSize(20, 28)
+        prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        prev_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        prev_btn.setToolTip("Scroll left")
+        prev_btn.setProperty("scroll_chevron", "left")
+        prev_btn.setVisible(False)
+        lay.addWidget(prev_btn)
+
+        scroll = _HorizScrollArea(bar)
         scroll.setWidgetResizable(True)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -339,15 +363,23 @@ class KlippiePanel(QWidget):
         lay.addWidget(scroll, 1)
 
         next_btn = QPushButton(bar)
-        next_btn.setFixedSize(22, 30)
+        next_btn.setFixedSize(20, 28)
         next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         next_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        next_btn.setToolTip("Scroll categories")
-        next_btn.setProperty("scroll_chevron", True)
-        next_btn.clicked.connect(
-            lambda: scroll.horizontalScrollBar().setValue(scroll.horizontalScrollBar().value() + 120)
-        )
+        next_btn.setToolTip("Scroll right")
+        next_btn.setProperty("scroll_chevron", "right")
         lay.addWidget(next_btn)
+
+        hbar = scroll.horizontalScrollBar()
+
+        def _sync_chevrons(_v: int = 0) -> None:
+            prev_btn.setVisible(hbar.value() > 0)
+            next_btn.setVisible(hbar.value() < hbar.maximum() or hbar.maximum() == 0)
+
+        hbar.valueChanged.connect(_sync_chevrons)
+        hbar.rangeChanged.connect(lambda _a, _b: _sync_chevrons())
+        prev_btn.clicked.connect(lambda: hbar.setValue(max(0, hbar.value() - 120)))
+        next_btn.clicked.connect(lambda: hbar.setValue(hbar.value() + 120))
         return bar, btns, back_btn, scroll
 
     @property
@@ -362,48 +394,45 @@ class KlippiePanel(QWidget):
 
     def _apply_theme(self) -> None:
         pal = self._palette
-        self._surface.setStyleSheet("background: transparent;")
         self._header_title.setStyleSheet(
             f"color: {pal.text}; font-size: 13px; font-weight: 400; background: transparent;"
         )
         self._win_badge.apply_theme(pal)
         self._dot_badge.apply_theme(pal)
 
+        hover_bg = "rgba(255,255,255,20)" if pal.is_dark else "rgba(0,0,0,12)"
+        press_bg = "rgba(255,255,255,30)" if pal.is_dark else "rgba(0,0,0,20)"
         self._close_btn.setIcon(make_icon("close", pal.text, 12))
         self._close_btn.setIconSize(QSize(12, 12))
         self._close_btn.setStyleSheet(
             f"QPushButton {{ background: transparent; border: none; border-radius: 5px; }}"
-            f"QPushButton:hover {{ background: {'rgba(255,255,255,20)' if pal.is_dark else 'rgba(0,0,0,12)'}; }}"
-            f"QPushButton:pressed {{ background: {'rgba(255,255,255,30)' if pal.is_dark else 'rgba(0,0,0,20)'}; }}"
+            f"QPushButton:hover {{ background: {hover_bg}; }}"
+            f"QPushButton:pressed {{ background: {press_bg}; }}"
         )
 
-        # Top tab buttons
-        for tid, btn in self._top_tab_btns.items():
+        for _tid, btn in self._top_tab_btns.items():
             btn.set_palette(pal)
             iname = btn.property("icon_name")
             ico_size = 20 if iname == "tab_kaomoji" else 18
             btn.setIcon(make_icon(iname, pal.text, ico_size))
             btn.setIconSize(QSize(ico_size, ico_size))
 
-        # Back buttons
         for b in (self._emoji_back, self._kaomoji_back, self._symbols_back):
             b.set_palette(pal)
             b.setIcon(make_icon("back", pal.text, 16))
             b.setIconSize(QSize(16, 16))
 
-        # Emoji category icons
-        for cid, btn in self._emoji_cat_btns.items():
+        for _cid, btn in self._emoji_cat_btns.items():
             btn.set_palette(pal)
             iname = btn.property("icon_name")
             btn.setIcon(make_icon(iname, pal.text, 17))
             btn.setIconSize(QSize(17, 17))
 
-        # Text sub-nav buttons & scroll chevrons
         for bar, btn_map in (
             (self._kaomoji_nav, self._kaomoji_cat_btns),
             (self._symbols_nav, self._symbols_cat_btns),
         ):
-            for cid, btn in btn_map.items():
+            for _cid, btn in btn_map.items():
                 btn.set_palette(pal)
                 iname = btn.property("icon_name")
                 if iname:
@@ -415,26 +444,32 @@ class KlippiePanel(QWidget):
                         f" font-size: 13px; padding: 0px 6px; }}"
                     )
             for child in bar.findChildren(QPushButton):
-                if child.property("scroll_chevron"):
-                    child.setIcon(make_icon("chevron_right", pal.text_muted, 12))
-                    child.setIconSize(QSize(12, 12))
+                side = child.property("scroll_chevron")
+                if side:
+                    ico = "chevron_left" if side == "left" else "chevron_right"
+                    child.setIcon(make_icon(ico, pal.text_muted, 11))
+                    child.setIconSize(QSize(11, 11))
                     child.setStyleSheet(
                         f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px; }}"
                         f"QPushButton:hover {{ background: {pal.button_hover}; }}"
                     )
 
-        self.home_tab.apply_theme(pal)
-        self.emoji_tab.apply_theme(pal)
-        self.kaomoji_tab.apply_theme(pal)
-        self.symbols_tab.apply_theme(pal)
-        self.clipboard_tab.apply_theme(pal)
+        # Only re-theme the currently visible tab now; hidden tabs update lazily on switch_tab()
+        active_w = self._tab_widgets.get(self._active_tab)
+        if active_w is not None and self._tab_themed.get(self._active_tab) != pal.is_dark:
+            active_w.apply_theme(pal)
+            self._tab_themed[self._active_tab] = pal.is_dark
         self.update()
 
     def switch_tab(self, tab_id: str) -> None:
         if tab_id not in self._tab_widgets:
             tab_id = "clipboard"
         self._active_tab = tab_id
-        self._content_stack.setCurrentWidget(self._tab_widgets[tab_id])
+        tab_w = self._tab_widgets[tab_id]
+        if self._tab_themed.get(tab_id) != self._palette.is_dark:
+            tab_w.apply_theme(self._palette)
+            self._tab_themed[tab_id] = self._palette.is_dark
+        self._content_stack.setCurrentWidget(tab_w)
 
         for tid, btn in self._top_tab_btns.items():
             btn.set_active(tid == tab_id)
@@ -452,21 +487,22 @@ class KlippiePanel(QWidget):
             self._select_symbol_cat("recent")
 
         if tab_id == "clipboard":
-            self.reload_clipboard(reset_focus=True)
+            self.clipboard_tab.set_filter_visible(False)
+            self.clipboard_tab.sync_from_store(self._store, reset_focus=True)
             self.setFocus()
         elif tab_id == "home":
             self.home_tab.search_bar.clear_silent()
-            self.home_tab.rebuild()
+            self.home_tab.rebuild(force=False)
             self.home_tab.search_bar.edit.setFocus()
         elif tab_id == "emoji":
             self.emoji_tab.search_bar.clear_silent()
-            self.emoji_tab.rebuild()
+            self.emoji_tab.rebuild(force=False)
             self.emoji_tab.search_bar.edit.setFocus()
         elif tab_id == "kaomoji":
-            self.kaomoji_tab.rebuild()
+            self.kaomoji_tab.ensure_built_and_sync()
             self.setFocus()
         elif tab_id == "symbols":
-            self.symbols_tab.rebuild()
+            self.symbols_tab.ensure_built_and_sync()
             self.setFocus()
 
     def _select_emoji_cat(self, cid: str) -> None:
@@ -495,24 +531,29 @@ class KlippiePanel(QWidget):
 
     # --- Clipboard Store Actions ---
 
-    def reload_clipboard(self, reset_focus: bool = False) -> None:
-        items = self._store.list_items()
-        self.clipboard_tab.set_items(items, reset_focus=reset_focus)
+    def reload_clipboard(self, reset_focus: bool = False, force: bool = False) -> None:
+        self.clipboard_tab.sync_from_store(self._store, reset_focus=reset_focus, force=force)
 
     def _on_pin_toggled(self, item_id: int) -> None:
         new_pinned = self._store.toggle_pin(item_id)
         if new_pinned is not None:
-            self.clipboard_tab.update_card_pin(item_id, new_pinned, self._store.unpinned_count())
+            self.clipboard_tab.update_card_pin(
+                item_id, new_pinned, self._store.unpinned_count(), self._store.history_gen
+            )
 
     def _on_delete_item(self, item_id: int) -> None:
+        it = self._store.get_item(item_id)
         if self._store.delete_item(item_id):
+            if it and it.thumb_path:
+                evict_thumb_cache(it.thumb_path)
             self.reload_clipboard(reset_focus=False)
 
     def _on_clear_all(self) -> None:
-        self._store.clear_unpinned()
-        self.reload_clipboard(reset_focus=True)
+        if self._store.clear_unpinned() > 0:
+            evict_thumb_cache(None)
+            self.reload_clipboard(reset_focus=True)
 
-    # --- Positioning, Show, Re-show, Drag & Auto-Dismiss ---
+    # --- Positioning, Show, Re-show, Smooth Wayland Drag & Auto-Dismiss ---
 
     def open_at_smart_position(self, tab_id: str) -> None:
         self.refresh_theme()
@@ -525,13 +566,13 @@ class KlippiePanel(QWidget):
     def reopen_at_last_position(self) -> None:
         self.refresh_theme()
         if self._active_tab == "home":
-            self.home_tab.rebuild()
+            self.home_tab.rebuild(force=False)
         elif self._active_tab == "emoji":
-            self.emoji_tab.rebuild()
+            self.emoji_tab.rebuild(force=False)
         elif self._active_tab == "kaomoji":
-            self.kaomoji_tab.rebuild()
+            self.kaomoji_tab.ensure_built_and_sync()
         elif self._active_tab == "symbols":
-            self.symbols_tab.rebuild()
+            self.symbols_tab.ensure_built_and_sync()
         self._show_at(self._last_pos)
 
     def _show_at(self, pos: QPoint) -> None:
@@ -539,7 +580,6 @@ class KlippiePanel(QWidget):
         self._dismiss_armed = False
         self._suppress_auto_dismiss = False
 
-        # Ensure native window handle exists so LayerShellQt can attach before show
         self.winId()
         mx = max(0, pos.x() - SHADOW_PAD)
         my = max(0, pos.y() - SHADOW_PAD)
@@ -573,6 +613,7 @@ class KlippiePanel(QWidget):
     def dismiss(self) -> None:
         self._deactivate_timer.stop()
         self._dismiss_armed = False
+        self.clipboard_tab.close_open_drawer()
         if self.isVisible():
             self.hide()
             self.panelDismissed.emit()
@@ -596,51 +637,72 @@ class KlippiePanel(QWidget):
         if obj is self._header:
             if event.type() == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
                 if event.button() == Qt.MouseButton.LeftButton:
-                    self._drag_origin_global = event.globalPosition().toPoint()
-                    self._drag_origin_pos = QPoint(self._last_pos)
+                    self._drag_press_local = event.position().toPoint()
                     return True
             elif event.type() == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
-                if self._drag_origin_global is not None and self._drag_origin_pos is not None:
-                    delta = event.globalPosition().toPoint() - self._drag_origin_global
-                    new_pos = _clamp_point(
-                        self._drag_origin_pos.x() + delta.x(),
-                        self._drag_origin_pos.y() + delta.y(),
-                        PANEL_W,
-                        PANEL_H,
-                        self._avail_rect,
-                        margin=4,
-                    )
-                    self._last_pos = new_pos
-                    mx = max(0, new_pos.x() - SHADOW_PAD)
-                    my = max(0, new_pos.y() - SHADOW_PAD)
-                    if LAYER_SHELL.enabled:
-                        LAYER_SHELL.set_margins(self, mx, my)
-                    else:
-                        self.move(mx, my)
+                if self._drag_press_local is not None:
+                    # Surface-local incremental delta avoids Wayland globalPosition feedback jitter
+                    delta = event.position().toPoint() - self._drag_press_local
+                    if delta.x() != 0 or delta.y() != 0:
+                        new_pos = _clamp_point(
+                            self._last_pos.x() + delta.x(),
+                            self._last_pos.y() + delta.y(),
+                            PANEL_W,
+                            PANEL_H,
+                            self._avail_rect,
+                            margin=4,
+                        )
+                        self._last_pos = new_pos
+                        mx = max(0, new_pos.x() - SHADOW_PAD)
+                        my = max(0, new_pos.y() - SHADOW_PAD)
+                        if LAYER_SHELL.enabled:
+                            LAYER_SHELL.set_margins(self, mx, my)
+                        else:
+                            self.move(mx, my)
                     return True
             elif event.type() == QEvent.Type.MouseButtonRelease:
-                self._drag_origin_global = None
-                self._drag_origin_pos = None
+                self._drag_press_local = None
         return super().eventFilter(obj, event)
 
-    # --- Keyboard Navigation (matches Win11 rules) ---
+    # --- Keyboard Navigation ---
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
         mods = event.modifiers()
 
         if key == Qt.Key.Key_Escape:
+            if self._active_tab == "clipboard":
+                if self.clipboard_tab.close_open_drawer():
+                    event.accept()
+                    return
+                if self.clipboard_tab.is_filter_visible:
+                    self.clipboard_tab.set_filter_visible(False)
+                    self.setFocus()
+                    event.accept()
+                    return
             self.dismiss()
             event.accept()
             return
 
         if self._active_tab == "clipboard":
+            if key == Qt.Key.Key_F and (mods & Qt.KeyboardModifier.ControlModifier):
+                self.clipboard_tab.set_filter_visible(not self.clipboard_tab.is_filter_visible)
+                event.accept()
+                return
             if key == Qt.Key.Key_Down:
                 self.clipboard_tab.move_focus(1)
                 event.accept()
                 return
             if key == Qt.Key.Key_Up:
                 self.clipboard_tab.move_focus(-1)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Right:
+                self.clipboard_tab.open_focused_drawer()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Left:
+                self.clipboard_tab.close_open_drawer()
                 event.accept()
                 return
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -656,9 +718,10 @@ class KlippiePanel(QWidget):
                 self.clipboard_tab.toggle_pin_focused()
                 event.accept()
                 return
-            # Win11 rule: printable typing on Clipboard closes panel immediately
+            # Win11 rule: printable typing on Clipboard (when filter is closed) dismisses cleanly
             if (
-                event.text()
+                not self.clipboard_tab.is_filter_visible
+                and event.text()
                 and event.text().isprintable()
                 and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
             ):
@@ -756,14 +819,11 @@ class KlippiePanel(QWidget):
 
         super().keyPressEvent(event)
 
-    # --- Custom Rounded Surface + Soft Win11 Drop Shadow ---
-
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         pal = self._palette
 
-        # Layered soft drop shadow matching Win11 elevated flyout
         base_rect = QRectF(SHADOW_PAD, SHADOW_PAD, PANEL_W, PANEL_H)
         for i in range(6, 0, -1):
             alpha = int(pal.shadow_alpha * (1.0 - i / 7.5) * 0.24)
@@ -772,7 +832,6 @@ class KlippiePanel(QWidget):
             p.setBrush(QColor(0, 0, 0, max(2, alpha)))
             p.drawRoundedRect(shadow_r, 8.0 + i * 0.6, 8.0 + i * 0.6)
 
-        # Panel surface + crisp 1px outer border (8px WinUI 3 OverlayCornerRadius)
         p.setBrush(QColor(pal.window_bg))
         p.setPen(QPen(QColor(pal.window_border), 1.0))
         p.drawRoundedRect(base_rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)

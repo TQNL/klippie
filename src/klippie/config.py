@@ -17,7 +17,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "skin_tone": 0,  # 0=default yellow, 1..5=Fitzpatrick tones
     "paste_delay_ms": 80,
     "emoji_reopen_after_insert": True,
-    "use_atspi_caret": True,
+    "use_atspi_caret": False,  # False = instant (<1ms) live cursor placement; True = try AT-SPI caret first
 }
 
 _cfg_cache: tuple[int, dict[str, Any]] | None = None

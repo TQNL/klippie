@@ -1,13 +1,14 @@
-"""Windows 11 26H2 Home, Emoji (with Fitzpatrick skin tones), Kaomoji, and Symbols offline tabs."""
+"""Fast, lazy-built Home, Emoji (with skin tones), Kaomoji, and Symbols offline tabs using parent QSS."""
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -30,11 +31,12 @@ from .catalogs import (
     symbol_tooltip,
 )
 from .icons import make_icon
-from .store import ClipItem, ClipboardStore
+from .store import ClipboardStore
 from .theme import ThemePalette
 
 
-def _scrollbar_qss(pal: ThemePalette) -> str:
+def _picker_scroll_qss(pal: ThemePalette) -> str:
+    """Scrollbar & transparent frame stylesheet applied directly to QScrollArea."""
     return (
         f"QScrollArea {{ background: transparent; border: none; }}"
         f"QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px 1px 2px 1px; }}"
@@ -45,15 +47,77 @@ def _scrollbar_qss(pal: ThemePalette) -> str:
     )
 
 
+def _picker_body_qss(pal: ThemePalette) -> str:
+    """Single shared container stylesheet for all tiles & section headers inside the scroll body."""
+    hover_transparent = "rgba(255,255,255,18)" if pal.is_dark else "rgba(0,0,0,12)"
+    press_transparent = "rgba(255,255,255,28)" if pal.is_dark else "rgba(0,0,0,20)"
+    return (
+        f"#pickerBody {{ background: transparent; }}"
+        f"QPushButton[tile='emoji'] {{"
+        f"  background: transparent; color: {pal.text}; border: 2px solid transparent; border-radius: 4px; padding: 2px;"
+        f"}}"
+        f"QPushButton[tile='emoji']:hover {{ background: {hover_transparent}; }}"
+        f"QPushButton[tile='emoji']:pressed {{ background: {press_transparent}; }}"
+        f"QPushButton[tile='emoji'][kbdFocused='true'] {{ border: 2px solid {pal.focus_ring}; }}"
+        f"QPushButton[tile='card'] {{"
+        f"  background: {pal.card_bg}; color: {pal.text}; border: 1px solid {pal.card_border}; border-radius: 4px; padding: 2px;"
+        f"}}"
+        f"QPushButton[tile='card']:hover {{ background: {pal.card_hover}; }}"
+        f"QPushButton[tile='card']:pressed {{ background: {pal.card_pressed}; }}"
+        f"QPushButton[tile='card'][kbdFocused='true'] {{ border: 2px solid {pal.focus_ring}; }}"
+        f"QLabel[secHdr='true'] {{"
+        f"  color: {pal.text}; font-size: 14.5px; font-weight: 400; background: transparent; padding-top: 4px;"
+        f"}}"
+        f"QPushButton[secChev='true'] {{"
+        f"  background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px;"
+        f"}}"
+        f"QPushButton[secChev='true']:hover {{ background: {pal.button_hover}; }}"
+    )
+
+
+def _set_tile_focused(btn: QPushButton, focused: bool) -> None:
+    if bool(btn.property("kbdFocused")) == focused:
+        return
+    btn.setProperty("kbdFocused", focused)
+    st = btn.style()
+    if st is not None:
+        st.unpolish(btn)
+        st.polish(btn)
+    btn.update()
+
+
+def _make_tile(text: str, tooltip: str, font_px: int, card_style: bool, max_w: int | None = None) -> QPushButton:
+    btn = QPushButton(text)
+    btn.setProperty("tile", "card" if card_style else "emoji")
+    btn.setProperty("kbdFocused", False)
+    btn.setToolTip(tooltip)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    f = QFont("Noto Color Emoji" if not card_style else "Noto Sans")
+    eff_px = font_px
+    if card_style and max_w is not None and len(text) > 4:
+        # Auto-shrink wide Kaomojis so they never clip inside their pills
+        f.setPixelSize(eff_px)
+        while eff_px > 9 and QFontMetrics(f).horizontalAdvance(text) > max_w - 8:
+            eff_px -= 1
+            f.setPixelSize(eff_px)
+    else:
+        f.setPixelSize(eff_px)
+    btn.setFont(f)
+    return btn
+
+
 class _FluentSearchBar(QWidget):
     """Win11 search input with magnifying glass, inline × clear button, and bottom accent border."""
 
     textChanged = pyqtSignal(str)
     enterPressed = pyqtSignal()
+    navDelta = pyqtSignal(int)
 
-    def __init__(self, placeholder: str, palette: ThemePalette, parent: QWidget | None = None) -> None:
+    def __init__(self, placeholder: str, palette: ThemePalette, cols: int = 6, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._palette = palette
+        self._cols = cols
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("fluentSearchBar")
         self.setFixedHeight(34)
@@ -71,6 +135,7 @@ class _FluentSearchBar(QWidget):
         self.edit.setFrame(False)
         self.edit.textChanged.connect(self._on_changed)
         self.edit.returnPressed.connect(self.enterPressed.emit)
+        self.edit.installEventFilter(self)
         lay.addWidget(self.edit, 1)
 
         self._clear_btn = QPushButton()
@@ -82,6 +147,24 @@ class _FluentSearchBar(QWidget):
         lay.addWidget(self._clear_btn)
 
         self.apply_theme(palette)
+
+    def eventFilter(self, obj, event: QEvent) -> bool:
+        if obj is self.edit and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Down:
+                self.navDelta.emit(self._cols)
+                return True
+            if key == Qt.Key.Key_Up:
+                self.navDelta.emit(-self._cols)
+                return True
+            if not self.edit.text():
+                if key == Qt.Key.Key_Right:
+                    self.navDelta.emit(1)
+                    return True
+                if key == Qt.Key.Key_Left:
+                    self.navDelta.emit(-1)
+                    return True
+        return super().eventFilter(obj, event)
 
     def _on_changed(self, text: str) -> None:
         self._clear_btn.setVisible(bool(text))
@@ -130,7 +213,7 @@ class _SkinToneBar(QWidget):
         lay.setContentsMargins(4, 2, 4, 6)
         lay.setSpacing(14)
 
-        for idx, (_mod, color_hex, label) in enumerate(SKIN_TONES):
+        for idx, (_mod, _color_hex, label) in enumerate(SKIN_TONES):
             btn = QPushButton()
             btn.setFixedSize(26, 26)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -158,74 +241,20 @@ class _SkinToneBar(QWidget):
             fill = SKIN_TONES[idx][1]
             if idx == self._tone:
                 btn.setStyleSheet(
-                    f"QPushButton {{"
-                    f"  background: {fill};"
-                    f"  border: 2.5px solid {pal.accent};"
-                    f"  border-radius: 13px;"
-                    f"}}"
+                    f"QPushButton {{ background: {fill}; border: 2.5px solid {pal.accent}; border-radius: 13px; }}"
                 )
             else:
+                border_col = "rgba(255,255,255,35)" if pal.is_dark else "rgba(0,0,0,25)"
                 btn.setStyleSheet(
-                    f"QPushButton {{"
-                    f"  background: {fill};"
-                    f"  border: 1px solid {'rgba(255,255,255,35)' if pal.is_dark else 'rgba(0,0,0,25)'};"
-                    f"  border-radius: 13px;"
-                    f"}}"
+                    f"QPushButton {{ background: {fill}; border: 1px solid {border_col}; border-radius: 13px; }}"
                     f"QPushButton:hover {{ border: 2px solid {pal.text_muted}; }}"
                 )
-
-
-class _SelectableTile(QPushButton):
-    """Grid button with crisp 2px keyboard focus outline matching Win11."""
-
-    def __init__(self, text: str, tooltip: str, font_px: int, card_style: bool, pal: ThemePalette) -> None:
-        super().__init__(text)
-        self._card_style = card_style
-        self._focused = False
-        self._palette = pal
-        self.setToolTip(tooltip)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        f = QFont("Noto Color Emoji" if not card_style else "Noto Sans")
-        f.setPixelSize(font_px)
-        self.setFont(f)
-        self.apply_theme(pal)
-
-    def set_kbd_focused(self, focused: bool) -> None:
-        if self._focused != focused:
-            self._focused = focused
-            self.apply_theme(self._palette)
-
-    def apply_theme(self, pal: ThemePalette) -> None:
-        self._palette = pal
-        if self._card_style:
-            bg = pal.card_bg
-            hover = pal.card_hover
-            pressed = pal.card_pressed
-            border = f"2px solid {pal.focus_ring}" if self._focused else f"1px solid {pal.card_border}"
-        else:
-            bg = "transparent"
-            hover = "rgba(255,255,255,18)" if pal.is_dark else "rgba(0,0,0,12)"
-            pressed = "rgba(255,255,255,28)" if pal.is_dark else "rgba(0,0,0,20)"
-            border = f"2px solid {pal.focus_ring}" if self._focused else "2px solid transparent"
-
-        self.setStyleSheet(
-            f"QPushButton {{"
-            f"  background: {bg};"
-            f"  color: {pal.text};"
-            f"  border: {border};"
-            f"  border-radius: 4px;"
-            f"  padding: 2px;"
-            f"}}"
-            f"QPushButton:hover {{ background: {hover}; }}"
-            f"QPushButton:pressed {{ background: {pressed}; }}"
-        )
 
 
 class EmojiTab(QWidget):
     """Windows 11 Emoji tab: Search emojis + inline 6-circle skin-tone bar + 6-column grid."""
 
-    insertRequested = pyqtSignal(str, str)  # (emoji_char, name)
+    insertRequested = pyqtSignal(str, str)
     skinToneChanged = pyqtSignal(int)
 
     def __init__(self, store: ClipboardStore, skin_tone: int, palette: ThemePalette, parent: QWidget | None = None) -> None:
@@ -234,16 +263,18 @@ class EmojiTab(QWidget):
         self._skin_tone = skin_tone
         self._palette = palette
         self._category = "recent"
-        self._tiles: list[tuple[_SelectableTile, str, str]] = []
+        self._tiles: list[tuple[QPushButton, str, str]] = []
         self._focused_idx = 0
+        self._built_key: tuple[str, str, int, int] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 4, 16, 8)
         root.setSpacing(8)
 
-        self.search_bar = _FluentSearchBar("Search emojis", palette, self)
-        self.search_bar.textChanged.connect(self._on_search)
+        self.search_bar = _FluentSearchBar("Search emojis", palette, cols=6, parent=self)
+        self.search_bar.textChanged.connect(lambda _: self.rebuild(force=True))
         self.search_bar.enterPressed.connect(self.activate_focused)
+        self.search_bar.navDelta.connect(self.move_focus)
         root.addWidget(self.search_bar)
 
         self.scroll = QScrollArea(self)
@@ -254,10 +285,12 @@ class EmojiTab(QWidget):
 
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setContentsMargins(0, 2, 4, 8)
+        self._body_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._body_lay.setContentsMargins(0, 2, 10, 8)
         self._body_lay.setSpacing(6)
 
         self.heading = QLabel("Recent")
+        self.heading.setProperty("secHdr", True)
         self._body_lay.addWidget(self.heading)
 
         self.tone_bar = _SkinToneBar(skin_tone, palette, self._body)
@@ -275,38 +308,31 @@ class EmojiTab(QWidget):
 
         self.scroll.setWidget(self._body)
         self.apply_theme(palette)
-        self.rebuild()
 
     def apply_theme(self, pal: ThemePalette) -> None:
         self._palette = pal
         self.search_bar.apply_theme(pal)
         self.tone_bar.apply_theme(pal)
-        self.scroll.setStyleSheet(_scrollbar_qss(pal))
-        self._body.setStyleSheet("background: transparent;")
-        self.heading.setStyleSheet(
-            f"color: {pal.text}; font-size: 14.5px; font-weight: 400; background: transparent;"
-        )
-        for tile, _, _ in self._tiles:
-            tile.apply_theme(pal)
+        self._body.setObjectName("pickerBody")
+        self.scroll.setStyleSheet(_picker_scroll_qss(pal))
+        self._body.setStyleSheet(_picker_body_qss(pal))
 
     def set_category(self, cat_id: str) -> None:
         self._category = cat_id
         self.search_bar.clear_silent()
-        self.rebuild()
+        self.rebuild(force=False)
         self.scroll.verticalScrollBar().setValue(0)
 
     def set_skin_tone(self, tone: int) -> None:
         self._skin_tone = max(0, min(5, tone))
         self.tone_bar.set_tone(self._skin_tone, emit=False)
-        self.rebuild()
+        if self._built_key is not None:
+            self.rebuild(force=False)
 
     def _on_tone_changed(self, tone: int) -> None:
         self._skin_tone = tone
         self.skinToneChanged.emit(tone)
-        self.rebuild()
-
-    def _on_search(self, _text: str) -> None:
-        self.rebuild()
+        self.rebuild(force=True)
 
     def _recent_entries(self) -> list[EmojiEntry]:
         by_char = {e.char: e for e in EMOJI_CATALOG}
@@ -317,15 +343,19 @@ class EmojiTab(QWidget):
                 ordered.append(ch)
             if len(ordered) >= 24:
                 break
-        entries: list[EmojiEntry] = []
-        for ch in ordered:
-            if ch in by_char:
-                entries.append(by_char[ch])
-            else:
-                entries.append(EmojiEntry(char=ch, name=ch, keywords=ch, category="recent", toneable=False))
-        return entries
+        return [
+            by_char.get(ch, EmojiEntry(char=ch, name=ch, keywords=ch, category="recent", toneable=False))
+            for ch in ordered
+        ]
 
-    def rebuild(self) -> None:
+    def rebuild(self, force: bool = False) -> None:
+        query = self.search_bar.edit.text().strip()
+        rgen = self._store.recents_gen("emoji") if (not query and self._category == "recent") else 0
+        key = (self._category, query, self._skin_tone, rgen)
+        if not force and self._built_key == key:
+            return
+        self._built_key = key
+
         while self._grid.count():
             item = self._grid.takeAt(0)
             w = item.widget()
@@ -335,7 +365,6 @@ class EmojiTab(QWidget):
                 w.deleteLater()
         self._tiles.clear()
 
-        query = self.search_bar.edit.text().strip()
         if query:
             entries = search_emojis(query)
             self.heading.setText(f"Results ({len(entries)})" if entries else "No emojis found")
@@ -354,26 +383,26 @@ class EmojiTab(QWidget):
         cols = 6
         for idx, entry in enumerate(entries):
             rendered = apply_skin_tone(entry.char, self._skin_tone, entry.toneable) if show_tones else entry.char
-            tile = _SelectableTile(rendered, entry.name.title(), 26, False, self._palette)
+            tile = _make_tile(rendered, entry.name.title(), 26, False)
             tile.setFixedSize(47, 46)
             tile.clicked.connect(lambda _c=False, ch=rendered, nm=entry.name: self.insertRequested.emit(ch, nm))
             self._grid.addWidget(tile, idx // cols, idx % cols)
             self._tiles.append((tile, rendered, entry.name))
 
         self._focused_idx = 0 if self._tiles else -1
-        self._update_focus()
+        self._update_focus(ensure_visible=False)
 
-    def _update_focus(self) -> None:
+    def _update_focus(self, ensure_visible: bool = True) -> None:
         for i, (tile, _, _) in enumerate(self._tiles):
-            tile.set_kbd_focused(i == self._focused_idx)
-        if 0 <= self._focused_idx < len(self._tiles):
+            _set_tile_focused(tile, i == self._focused_idx)
+        if ensure_visible and 0 <= self._focused_idx < len(self._tiles):
             self.scroll.ensureWidgetVisible(self._tiles[self._focused_idx][0], 0, 12)
 
     def move_focus(self, delta: int) -> None:
         if not self._tiles:
             return
         self._focused_idx = max(0, min(len(self._tiles) - 1, self._focused_idx + delta))
-        self._update_focus()
+        self._update_focus(ensure_visible=True)
 
     def activate_focused(self) -> bool:
         if 0 <= self._focused_idx < len(self._tiles):
@@ -384,7 +413,7 @@ class EmojiTab(QWidget):
 
 
 class _SectionGridTab(QWidget):
-    """Shared offline grid view for Windows 11 Kaomoji (3-col pills) and Symbols (6-col tiles)."""
+    """Lazy-built, cached offline grid view for Kaomoji (3-col) and Symbols (6-col) — only refreshes Recent."""
 
     insertRequested = pyqtSignal(str, str)
 
@@ -411,8 +440,11 @@ class _SectionGridTab(QWidget):
         self._font_px = font_px
         self._store = store
         self._palette = palette
-        self._active_cat = "recent"
-        self._tiles: list[tuple[_SelectableTile, str, str]] = []
+        self._built = False
+        self._recent_gen = -1
+        self._recent_grid: QGridLayout | None = None
+        self._recent_tiles: list[tuple[QPushButton, str, str]] = []
+        self._static_tiles: list[tuple[QPushButton, str, str]] = []
         self._section_headers: dict[str, QLabel] = {}
         self._focused_idx = 0
 
@@ -428,23 +460,22 @@ class _SectionGridTab(QWidget):
 
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setContentsMargins(0, 2, 4, 10)
+        self._body_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._body_lay.setContentsMargins(0, 2, 10, 10)
         self._body_lay.setSpacing(8)
         self.scroll.setWidget(self._body)
 
         self.apply_theme(palette)
-        self.rebuild()
+
+    @property
+    def _tiles(self) -> list[tuple[QPushButton, str, str]]:
+        return self._recent_tiles + self._static_tiles
 
     def apply_theme(self, pal: ThemePalette) -> None:
         self._palette = pal
-        self.scroll.setStyleSheet(_scrollbar_qss(pal))
-        self._body.setStyleSheet("background: transparent;")
-        for lbl in self._section_headers.values():
-            lbl.setStyleSheet(
-                f"color: {pal.text}; font-size: 14.5px; font-weight: 400; background: transparent; padding-top: 4px;"
-            )
-        for tile, _, _ in self._tiles:
-            tile.apply_theme(pal)
+        self._body.setObjectName("pickerBody")
+        self.scroll.setStyleSheet(_picker_scroll_qss(pal))
+        self._body.setStyleSheet(_picker_body_qss(pal))
 
     def _recent_values(self) -> list[str]:
         stored = [val for val, _ in self._store.list_recents(self._kind, limit=12)]
@@ -456,23 +487,17 @@ class _SectionGridTab(QWidget):
                 break
         return merged
 
-    def rebuild(self) -> None:
-        while self._body_lay.count():
-            item = self._body_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        self._tiles.clear()
-        self._section_headers.clear()
+    def ensure_built_and_sync(self) -> None:
+        if not self._built:
+            self._build_once()
+        else:
+            self._refresh_recents_if_dirty()
 
+    def _build_once(self) -> None:
+        self._built = True
         for cat_id, title, items in self._categories:
-            values = self._recent_values() if cat_id == "recent" else list(items)
             lbl = QLabel(title)
-            lbl.setStyleSheet(
-                f"color: {self._palette.text}; font-size: 14.5px; font-weight: 400; background: transparent; padding-top: 4px;"
-            )
+            lbl.setProperty("secHdr", True)
             self._body_lay.addWidget(lbl)
             self._section_headers[cat_id] = lbl
 
@@ -481,40 +506,75 @@ class _SectionGridTab(QWidget):
             grid.setContentsMargins(0, 0, 0, 4)
             grid.setHorizontalSpacing(6)
             grid.setVerticalSpacing(6)
-            for idx, val in enumerate(values):
-                tip = symbol_tooltip(val) if self._kind == "symbol" else val
-                tile = _SelectableTile(val, tip, self._font_px, True, self._palette)
-                tile.setFixedSize(self._tile_w, self._tile_h)
-                tile.clicked.connect(lambda _c=False, v=val, t=tip: self.insertRequested.emit(v, t))
-                grid.addWidget(tile, idx // self._cols, idx % self._cols)
-                self._tiles.append((tile, val, tip))
+
+            if cat_id == "recent":
+                self._recent_grid = grid
+                self._populate_recent_grid()
+            else:
+                for idx, val in enumerate(items):
+                    tip = symbol_tooltip(val) if self._kind == "symbol" else val
+                    tile = _make_tile(val, tip, self._font_px, True, max_w=self._tile_w)
+                    tile.setFixedSize(self._tile_w, self._tile_h)
+                    tile.clicked.connect(lambda _c=False, v=val, t=tip: self.insertRequested.emit(v, t))
+                    grid.addWidget(tile, idx // self._cols, idx % self._cols)
+                    self._static_tiles.append((tile, val, tip))
             self._body_lay.addWidget(grid_host)
 
         self._body_lay.addStretch(1)
         self._focused_idx = 0 if self._tiles else -1
-        self._update_focus()
+        self._update_focus(ensure_visible=False)
+
+    def _refresh_recents_if_dirty(self) -> None:
+        gen = self._store.recents_gen(self._kind)
+        if gen == self._recent_gen:
+            return
+        self._populate_recent_grid()
+        self._update_focus(ensure_visible=False)
+
+    def _populate_recent_grid(self) -> None:
+        if self._recent_grid is None:
+            return
+        self._recent_gen = self._store.recents_gen(self._kind)
+        while self._recent_grid.count():
+            item = self._recent_grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._recent_tiles.clear()
+        for idx, val in enumerate(self._recent_values()):
+            tip = symbol_tooltip(val) if self._kind == "symbol" else val
+            tile = _make_tile(val, tip, self._font_px, True, max_w=self._tile_w)
+            tile.setFixedSize(self._tile_w, self._tile_h)
+            tile.clicked.connect(lambda _c=False, v=val, t=tip: self.insertRequested.emit(v, t))
+            self._recent_grid.addWidget(tile, idx // self._cols, idx % self._cols)
+            self._recent_tiles.append((tile, val, tip))
 
     def scroll_to_category(self, cat_id: str) -> None:
-        self._active_cat = cat_id
+        self.ensure_built_and_sync()
         lbl = self._section_headers.get(cat_id)
         if lbl is not None:
             self.scroll.verticalScrollBar().setValue(max(0, lbl.y() - 4))
 
-    def _update_focus(self) -> None:
-        for i, (tile, _, _) in enumerate(self._tiles):
-            tile.set_kbd_focused(i == self._focused_idx)
-        if 0 <= self._focused_idx < len(self._tiles):
-            self.scroll.ensureWidgetVisible(self._tiles[self._focused_idx][0], 0, 12)
+    def _update_focus(self, ensure_visible: bool = True) -> None:
+        tiles = self._tiles
+        for i, (tile, _, _) in enumerate(tiles):
+            _set_tile_focused(tile, i == self._focused_idx)
+        if ensure_visible and 0 <= self._focused_idx < len(tiles):
+            self.scroll.ensureWidgetVisible(tiles[self._focused_idx][0], 0, 12)
 
     def move_focus(self, delta: int) -> None:
-        if not self._tiles:
+        tiles = self._tiles
+        if not tiles:
             return
-        self._focused_idx = max(0, min(len(self._tiles) - 1, self._focused_idx + delta))
-        self._update_focus()
+        self._focused_idx = max(0, min(len(tiles) - 1, self._focused_idx + delta))
+        self._update_focus(ensure_visible=True)
 
     def activate_focused(self) -> bool:
-        if 0 <= self._focused_idx < len(self._tiles):
-            _, v, t = self._tiles[self._focused_idx]
+        tiles = self._tiles
+        if 0 <= self._focused_idx < len(tiles):
+            _, v, t = tiles[self._focused_idx]
             self.insertRequested.emit(v, t)
             return True
         return False
@@ -527,7 +587,7 @@ class KaomojiTab(_SectionGridTab):
             categories=KAOMOJI_CATEGORIES,
             default_recents=DEFAULT_RECENT_KAOMOJIS,
             cols=3,
-            tile_w=98,
+            tile_w=97,
             tile_h=36,
             font_px=12,
             store=store,
@@ -543,7 +603,7 @@ class SymbolsTab(_SectionGridTab):
             categories=SYMBOL_CATEGORIES,
             default_recents=DEFAULT_RECENT_SYMBOLS,
             cols=6,
-            tile_w=47,
+            tile_w=46,
             tile_h=46,
             font_px=16,
             store=store,
@@ -553,9 +613,9 @@ class SymbolsTab(_SectionGridTab):
 
 
 class HomeTab(QWidget):
-    """Windows 11 Home / Recently Used hub (Win + . default, 100% offline: Emoji, Kaomoji, Symbols, Clipboard)."""
+    """Windows 11 Home / Recently Used hub (Win + . default, 100% offline: Emoji, Kaomoji, Symbols)."""
 
-    insertRequested = pyqtSignal(str, str, str)  # (kind, value, label)
+    insertRequested = pyqtSignal(str, str, str)
     openTabRequested = pyqtSignal(str)
     skinToneChanged = pyqtSignal(int)
 
@@ -564,16 +624,19 @@ class HomeTab(QWidget):
         self._store = store
         self._skin_tone = skin_tone
         self._palette = palette
-        self._tiles: list[tuple[_SelectableTile, str, str, str]] = []
+        self._tiles: list[tuple[QPushButton, str, str, str]] = []
+        self._chevrons: list[QPushButton] = []
         self._focused_idx = 0
+        self._built_key: tuple[str, int, int, int, int] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 4, 16, 8)
         root.setSpacing(8)
 
-        self.search_bar = _FluentSearchBar("Search", palette, self)
-        self.search_bar.textChanged.connect(self._on_search)
+        self.search_bar = _FluentSearchBar("Search", palette, cols=6, parent=self)
+        self.search_bar.textChanged.connect(lambda _: self.rebuild(force=True))
         self.search_bar.enterPressed.connect(self.activate_focused)
+        self.search_bar.navDelta.connect(self.move_focus)
         root.addWidget(self.search_bar)
 
         self.scroll = QScrollArea(self)
@@ -584,27 +647,27 @@ class HomeTab(QWidget):
 
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setContentsMargins(0, 2, 4, 10)
+        self._body_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._body_lay.setContentsMargins(0, 2, 12, 10)
         self._body_lay.setSpacing(10)
         self.scroll.setWidget(self._body)
 
         self.apply_theme(palette)
-        self.rebuild()
 
     def apply_theme(self, pal: ThemePalette) -> None:
         self._palette = pal
         self.search_bar.apply_theme(pal)
-        self.scroll.setStyleSheet(_scrollbar_qss(pal))
-        self._body.setStyleSheet("background: transparent;")
-        self.rebuild()
+        self._body.setObjectName("pickerBody")
+        self.scroll.setStyleSheet(_picker_scroll_qss(pal))
+        self._body.setStyleSheet(_picker_body_qss(pal))
+        for btn in self._chevrons:
+            btn.setIcon(make_icon("chevron_right", pal.text_muted, 13))
+            btn.setIconSize(QSize(13, 13))
 
     def set_skin_tone(self, tone: int) -> None:
         self._skin_tone = max(0, min(5, tone))
         if self.search_bar.edit.text().strip():
-            self.rebuild()
-
-    def _on_search(self, _text: str) -> None:
-        self.rebuild()
+            self.rebuild(force=True)
 
     def _section_header(self, title: str, target_tab: str) -> QWidget:
         pal = self._palette
@@ -612,25 +675,35 @@ class HomeTab(QWidget):
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 2, 0, 2)
         lbl = QLabel(title)
-        lbl.setStyleSheet(f"color: {pal.text}; font-size: 14.5px; font-weight: 400; background: transparent;")
+        lbl.setProperty("secHdr", True)
         lay.addWidget(lbl)
         lay.addStretch(1)
         btn = QPushButton()
+        btn.setProperty("secChev", True)
         btn.setFixedSize(26, 26)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn.setIcon(make_icon("chevron_right", pal.text_muted, 13))
         btn.setIconSize(QSize(13, 13))
         btn.setToolTip(f"Open {title}")
-        btn.setStyleSheet(
-            f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px; }}"
-            f"QPushButton:hover {{ background: {pal.button_hover}; }}"
-        )
         btn.clicked.connect(lambda _c=False, t=target_tab: self.openTabRequested.emit(t))
         lay.addWidget(btn)
+        self._chevrons.append(btn)
         return row
 
-    def rebuild(self) -> None:
+    def rebuild(self, force: bool = False) -> None:
+        query = self.search_bar.edit.text().strip()
+        key = (
+            query,
+            self._skin_tone,
+            self._store.recents_gen("emoji"),
+            self._store.recents_gen("kaomoji"),
+            self._store.recents_gen("symbol"),
+        )
+        if not force and self._built_key == key:
+            return
+        self._built_key = key
+
         while self._body_lay.count():
             item = self._body_lay.takeAt(0)
             w = item.widget()
@@ -639,13 +712,13 @@ class HomeTab(QWidget):
                 w.setParent(None)
                 w.deleteLater()
         self._tiles.clear()
+        self._chevrons.clear()
 
         pal = self._palette
-        query = self.search_bar.edit.text().strip()
         if query:
             matches = search_emojis(query)
             hdr = QLabel(f"Emoji results ({len(matches)})" if matches else "No matches")
-            hdr.setStyleSheet(f"color: {pal.text}; font-size: 14px; background: transparent;")
+            hdr.setProperty("secHdr", True)
             self._body_lay.addWidget(hdr)
             show_tones = any(e.toneable for e in matches)
             if show_tones:
@@ -659,8 +732,8 @@ class HomeTab(QWidget):
             grid.setVerticalSpacing(4)
             for idx, entry in enumerate(matches):
                 ch = apply_skin_tone(entry.char, self._skin_tone, entry.toneable) if show_tones else entry.char
-                tile = _SelectableTile(ch, entry.name.title(), 26, False, pal)
-                tile.setFixedSize(47, 46)
+                tile = _make_tile(ch, entry.name.title(), 26, False)
+                tile.setFixedSize(46, 46)
                 tile.clicked.connect(
                     lambda _c=False, v=ch, nm=entry.name: self.insertRequested.emit("emoji", v, nm)
                 )
@@ -669,7 +742,7 @@ class HomeTab(QWidget):
             self._body_lay.addWidget(grid_host)
             self._body_lay.addStretch(1)
             self._focused_idx = 0 if self._tiles else -1
-            self._update_focus()
+            self._update_focus(ensure_visible=False)
             return
 
         # 1. Emoji section (2x6)
@@ -687,8 +760,8 @@ class HomeTab(QWidget):
             if len(merged_e) >= 12:
                 break
         for idx, ch in enumerate(merged_e):
-            tile = _SelectableTile(ch, ch, 26, False, pal)
-            tile.setFixedSize(47, 46)
+            tile = _make_tile(ch, ch, 26, False)
+            tile.setFixedSize(46, 46)
             tile.clicked.connect(lambda _c=False, v=ch: self.insertRequested.emit("emoji", v, v))
             eg.addWidget(tile, idx // 6, idx % 6)
             self._tiles.append((tile, "emoji", ch, ch))
@@ -709,8 +782,8 @@ class HomeTab(QWidget):
             if len(merged_k) >= 6:
                 break
         for idx, val in enumerate(merged_k):
-            tile = _SelectableTile(val, val, 12, True, pal)
-            tile.setFixedSize(98, 36)
+            tile = _make_tile(val, val, 12, True, max_w=97)
+            tile.setFixedSize(97, 36)
             tile.clicked.connect(lambda _c=False, v=val: self.insertRequested.emit("kaomoji", v, v))
             kg.addWidget(tile, idx // 3, idx % 3)
             self._tiles.append((tile, "kaomoji", val, val))
@@ -732,8 +805,8 @@ class HomeTab(QWidget):
                 break
         for idx, val in enumerate(merged_s):
             tip = symbol_tooltip(val)
-            tile = _SelectableTile(val, tip, 16, True, pal)
-            tile.setFixedSize(47, 44)
+            tile = _make_tile(val, tip, 16, True)
+            tile.setFixedSize(46, 44)
             tile.clicked.connect(lambda _c=False, v=val, t=tip: self.insertRequested.emit("symbol", v, t))
             sg.addWidget(tile, idx // 6, idx % 6)
             self._tiles.append((tile, "symbol", val, tip))
@@ -741,24 +814,24 @@ class HomeTab(QWidget):
 
         self._body_lay.addStretch(1)
         self._focused_idx = 0 if self._tiles else -1
-        self._update_focus()
+        self._update_focus(ensure_visible=False)
 
     def _on_tone_from_search(self, tone: int) -> None:
         self._skin_tone = tone
         self.skinToneChanged.emit(tone)
-        self.rebuild()
+        self.rebuild(force=True)
 
-    def _update_focus(self) -> None:
+    def _update_focus(self, ensure_visible: bool = True) -> None:
         for i, (tile, _, _, _) in enumerate(self._tiles):
-            tile.set_kbd_focused(i == self._focused_idx)
-        if 0 <= self._focused_idx < len(self._tiles):
+            _set_tile_focused(tile, i == self._focused_idx)
+        if ensure_visible and 0 <= self._focused_idx < len(self._tiles):
             self.scroll.ensureWidgetVisible(self._tiles[self._focused_idx][0], 0, 12)
 
     def move_focus(self, delta: int) -> None:
         if not self._tiles:
             return
         self._focused_idx = max(0, min(len(self._tiles) - 1, self._focused_idx + delta))
-        self._update_focus()
+        self._update_focus(ensure_visible=True)
 
     def activate_focused(self) -> bool:
         if 0 <= self._focused_idx < len(self._tiles):

@@ -80,6 +80,7 @@ class KlippieDaemon(QObject):
         self._clip = WaylandClipboardClient(
             on_text_copied=self._on_external_text_copied,
             on_image_copied=self._on_external_image_copied,
+            should_seed_initial=lambda: self._store.item_count() == 0,
         )
         ok = self._clip.start()
         print(f"[klippie] Wayland ext-data-control-v1 active={ok} layer_shell={LAYER_SHELL.enabled}", flush=True)

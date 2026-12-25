@@ -1,4 +1,4 @@
-"""Smart Windows 11 placement (AT-SPI caret -> cursor -> bottom-right) & KDE LayerShellQt positioning."""
+"""Fast (<1ms) live cursor placement, optional AT-SPI caret placement, & KDE LayerShellQt bridge."""
 
 from __future__ import annotations
 
@@ -135,10 +135,86 @@ class _LayerShellBridge:
 
 LAYER_SHELL = _LayerShellBridge()
 
+_X11_LIB: ctypes.CDLL | None = None
+_X11_TRIED = False
 
-def _query_atspi_caret_rect(timeout_s: float = 0.06) -> tuple[int, int, int, int] | None:
-    """Best-effort fast AT-SPI lookup for focused editable caret bounds (x, y, w, h)."""
-    if not load_config().get("use_atspi_caret", True):
+
+def _query_x11_pointer_logical() -> QPoint | None:
+    """Query live XWayland pointer via libX11 XQueryPointer (~0.5 ms), converted to Qt logical coords."""
+    global _X11_LIB, _X11_TRIED
+    if not os.environ.get("DISPLAY"):
+        return None
+    if not _X11_TRIED:
+        _X11_TRIED = True
+        try:
+            lib = ctypes.CDLL("libX11.so.6")
+            lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            lib.XOpenDisplay.restype = ctypes.c_void_p
+            lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            lib.XDefaultRootWindow.restype = ctypes.c_ulong
+            lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.XDisplayWidth.restype = ctypes.c_int
+            lib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.XDisplayHeight.restype = ctypes.c_int
+            lib.XQueryPointer.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_uint),
+            ]
+            lib.XQueryPointer.restype = ctypes.c_int
+            _X11_LIB = lib
+        except Exception:
+            _X11_LIB = None
+
+    if _X11_LIB is None:
+        return None
+
+    dpy = _X11_LIB.XOpenDisplay(None)
+    if not dpy:
+        return None
+    try:
+        root = _X11_LIB.XDefaultRootWindow(dpy)
+        rw, cw = ctypes.c_ulong(), ctypes.c_ulong()
+        rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        mask = ctypes.c_uint()
+        ok = _X11_LIB.XQueryPointer(
+            dpy, root, ctypes.byref(rw), ctypes.byref(cw),
+            ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask),
+        )
+        if not ok:
+            return None
+        x_w = _X11_LIB.XDisplayWidth(dpy, 0)
+        x_h = _X11_LIB.XDisplayHeight(dpy, 0)
+        px, py = rx.value, ry.value
+    finally:
+        _X11_LIB.XCloseDisplay(dpy)
+
+    # Convert XWayland physical pixels to Qt logical pixels using screen bounding ratio
+    screens = QGuiApplication.screens()
+    if screens and x_w > 0 and x_h > 0:
+        union = QRect()
+        for sc in screens:
+            union = union.united(sc.geometry())
+        if union.width() > 0 and union.height() > 0:
+            scale_x = x_w / union.width()
+            scale_y = x_h / union.height()
+            if scale_x > 1.05:
+                px = int(round(px / scale_x))
+            if scale_y > 1.05:
+                py = int(round(py / scale_y))
+    return QPoint(px, py)
+
+
+def _query_atspi_caret_rect(timeout_s: float = 0.03) -> tuple[int, int, int, int] | None:
+    """Optional fast AT-SPI lookup for focused editable caret bounds (x, y, w, h)."""
+    if not load_config().get("use_atspi_caret", False):
         return None
     result: list[tuple[int, int, int, int] | None] = [None]
 
@@ -150,29 +226,17 @@ def _query_atspi_caret_rect(timeout_s: float = 0.06) -> tuple[int, int, int, int
             from gi.repository import Atspi
 
             desktop = Atspi.get_desktop(0)
-            count = desktop.get_child_count()
-            for i in range(count):
+            for i in range(desktop.get_child_count()):
                 app = desktop.get_child_at_index(i)
                 if app is None:
                     continue
-                if not app.get_state_set().contains(Atspi.StateType.ACTIVE):
-                    # Walk active windows only
-                    win_found = False
-                    for j in range(min(app.get_child_count(), 8)):
-                        w = app.get_child_at_index(j)
-                        if w and w.get_state_set().contains(Atspi.StateType.ACTIVE):
-                            win_found = True
-                            focused = _find_focused_text(w, Atspi, depth=0)
-                            if focused is not None:
-                                result[0] = focused
-                                return
-                    if not win_found:
-                        continue
-                else:
-                    focused = _find_focused_text(app, Atspi, depth=0)
-                    if focused is not None:
-                        result[0] = focused
-                        return
+                for j in range(min(app.get_child_count(), 6)):
+                    w = app.get_child_at_index(j)
+                    if w and w.get_state_set().contains(Atspi.StateType.ACTIVE):
+                        focused = _find_focused_text(w, Atspi, depth=0)
+                        if focused is not None:
+                            result[0] = focused
+                            return
         except Exception:
             pass
 
@@ -183,7 +247,7 @@ def _query_atspi_caret_rect(timeout_s: float = 0.06) -> tuple[int, int, int, int
 
 
 def _find_focused_text(node: Any, Atspi: Any, depth: int) -> tuple[int, int, int, int] | None:
-    if node is None or depth > 10:
+    if node is None or depth > 8:
         return None
     try:
         st = node.get_state_set()
@@ -194,14 +258,7 @@ def _find_focused_text(node: Any, Atspi: Any, depth: int) -> tuple[int, int, int
                 ext = ti.get_character_extents(offset, Atspi.CoordType.SCREEN)
                 if ext.width >= 0 and ext.height > 0 and (ext.x > 0 or ext.y > 0):
                     return (int(ext.x), int(ext.y), int(ext.width), int(ext.height))
-                # Fallback to widget bounding box if caret extents unavailable
-                ci = node.get_component_iface()
-                if ci is not None:
-                    box = ci.get_extents(Atspi.CoordType.SCREEN)
-                    if box.width > 0 and box.height > 0:
-                        return (int(box.x), int(box.y), int(box.width), min(int(box.height), 32))
-        n_children = min(node.get_child_count(), 40)
-        for i in range(n_children):
+        for i in range(min(node.get_child_count(), 25)):
             found = _find_focused_text(node.get_child_at_index(i), Atspi, depth + 1)
             if found is not None:
                 return found
@@ -211,14 +268,17 @@ def _find_focused_text(node: Any, Atspi: Any, depth: int) -> tuple[int, int, int
 
 
 def compute_spawn_position(panel_w: int, panel_h: int) -> tuple[QPoint, QRect]:
-    """Compute clamped logical (x, y) on active screen: AT-SPI caret -> cursor -> bottom-right."""
-    cursor = QCursor.pos()
+    """Compute clamped logical (x, y) on active screen: optional AT-SPI caret -> live cursor -> bottom-right."""
+    cursor = _query_x11_pointer_logical()
+    if cursor is None or (cursor.x() == 0 and cursor.y() == 0):
+        cursor = QCursor.pos()
+
     screen = QGuiApplication.screenAt(cursor) or QGuiApplication.primaryScreen()
     avail = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
-
     margin = 6
-    # Tier 1: Focused text caret via AT-SPI
-    caret = _query_atspi_caret_rect(timeout_s=0.06)
+
+    # Optional Tier 1: Focused text caret via AT-SPI
+    caret = _query_atspi_caret_rect(timeout_s=0.03)
     if caret is not None:
         cx, cy, _cw, ch = caret
         x = cx
@@ -227,7 +287,7 @@ def compute_spawn_position(panel_w: int, panel_h: int) -> tuple[QPoint, QRect]:
             y = cy - panel_h - 4
         return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
 
-    # Tier 2: Near live mouse cursor when available (Wayland reports (0,0) when unknown)
+    # Tier 2: Instant live mouse cursor (clamped to active monitor above taskbar)
     if (cursor.x() > avail.left() + 4 or cursor.y() > avail.top() + 4) and avail.contains(cursor):
         x = cursor.x() + 12
         y = cursor.y() + 12

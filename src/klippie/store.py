@@ -1,4 +1,4 @@
-"""Self-contained SQLite WAL clipboard & recents store with Windows 11 semantics."""
+"""Self-contained SQLite WAL clipboard & recents store with generation counters and orphan cleanup."""
 
 from __future__ import annotations
 
@@ -46,6 +46,23 @@ class ClipItem:
     def is_image(self) -> bool:
         return self.kind == "image" and bool(self.blob_path)
 
+    def matches_filter(self, query_lower: str) -> bool:
+        if not query_lower:
+            return True
+        if self.is_image:
+            meta = f"image png {self.width}x{self.height} {self.width} {self.height}"
+            return query_lower in meta
+        hay = (self.plain_text or self.preview_text).lower()
+        return query_lower in hay
+
+    def human_size(self) -> str:
+        b = self.byte_size
+        if b < 1024:
+            return f"{b} B"
+        if b < 1024 * 1024:
+            return f"{b / 1024:.0f} KB"
+        return f"{b / (1024 * 1024):.1f} MB"
+
 
 def strip_html_to_plain(raw_html: str) -> str:
     """Fallback HTML->plain text conversion when text/plain was not offered alongside text/html."""
@@ -64,7 +81,6 @@ def strip_html_to_plain(raw_html: str) -> str:
 def make_preview_text(plain: str) -> str:
     """Normalize line breaks and cap stored preview length for instant card rendering."""
     normalized = plain.replace("\r\n", "\n").replace("\r", "\n")
-    # Strip leading empty lines so cards don't appear blank
     lines = normalized.split("\n")
     while len(lines) > 1 and not lines[0].strip():
         lines.pop(0)
@@ -72,7 +88,7 @@ def make_preview_text(plain: str) -> str:
 
 
 def _render_image_thumb(image_bytes: bytes, mime_type: str, out_path: Path) -> tuple[int, int, str | None]:
-    """Decode image once on copy, composite alpha over #D3D3D3 (Win11), save 2x aspect-fit PNG thumb."""
+    """Decode image once on copy, composite alpha over #D3D3D3 (Win11), atomically save 2.5x PNG thumb."""
     fmt = "PNG" if "png" in mime_type.lower() else None
     img = QImage.fromData(image_bytes, fmt) if fmt else QImage.fromData(image_bytes)
     if img.isNull():
@@ -81,7 +97,6 @@ def _render_image_thumb(image_bytes: bytes, mime_type: str, out_path: Path) -> t
         return 0, 0, None
     orig_w, orig_h = img.width(), img.height()
 
-    # Max display height is 68 logical px -> render at 2.5x = 170 px tall, max width 560 px
     max_h = 170
     max_w = 560
     if orig_h > max_h or orig_w > max_w:
@@ -103,13 +118,20 @@ def _render_image_thumb(image_bytes: bytes, mime_type: str, out_path: Path) -> t
         scaled = composed
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if scaled.save(str(out_path), "PNG", 85):
-        return orig_w, orig_h, str(out_path)
+    tmp_path = out_path.with_suffix(".tmp.png")
+    if scaled.save(str(tmp_path), "PNG", 85):
+        try:
+            tmp_path.replace(out_path)
+            return orig_w, orig_h, str(out_path)
+        except OSError:
+            tmp_path.unlink(missing_ok=True)
+    else:
+        tmp_path.unlink(missing_ok=True)
     return orig_w, orig_h, None
 
 
 class ClipboardStore:
-    """Thread-safe SQLite WAL store for Klippie history and Emoji/Kaomoji/Symbol recents."""
+    """Thread-safe SQLite WAL store with generation counters for zero-cost UI caching."""
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or db_path()
@@ -118,6 +140,8 @@ class ClipboardStore:
         self._blobs.mkdir(parents=True, exist_ok=True)
         self._thumbs.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._history_gen = 1
+        self._recents_gen: dict[str, int] = {"emoji": 1, "kaomoji": 1, "symbol": 1}
         self._con = sqlite3.connect(str(self._path), check_same_thread=False, timeout=5.0)
         self._con.row_factory = sqlite3.Row
         try:
@@ -125,6 +149,19 @@ class ClipboardStore:
         except OSError:
             pass
         self._init_schema()
+        self._sweep_orphans()
+
+    @property
+    def history_gen(self) -> int:
+        with self._lock:
+            return self._history_gen
+
+    def recents_gen(self, kind: str) -> int:
+        with self._lock:
+            return self._recents_gen.get(kind, 1)
+
+    def _bump_history_gen(self) -> None:
+        self._history_gen += 1
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -165,6 +202,24 @@ class ClipboardStore:
             )
             self._con.commit()
 
+    def _sweep_orphans(self) -> None:
+        """Remove unreferenced blob/thumb files left behind by any interrupted write or crash."""
+        with self._lock:
+            rows = self._con.execute("SELECT blob_path, thumb_path FROM items").fetchall()
+            live: set[str] = set()
+            for r in rows:
+                if r["blob_path"]:
+                    live.add(str(r["blob_path"]))
+                if r["thumb_path"]:
+                    live.add(str(r["thumb_path"]))
+        for directory in (self._blobs, self._thumbs):
+            try:
+                for entry in directory.iterdir():
+                    if entry.is_file() and str(entry) not in live:
+                        entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def close(self) -> None:
         with self._lock:
             self._con.close()
@@ -186,6 +241,11 @@ class ClipboardStore:
             pinned=bool(row["pinned"]),
             created_at=float(row["created_at"]),
         )
+
+    def item_count(self) -> int:
+        with self._lock:
+            row = self._con.execute("SELECT COUNT(*) FROM items").fetchone()
+            return int(row[0]) if row else 0
 
     def add_text(self, plain_text: str, html_text: str | None = None) -> ClipItem | None:
         if not plain_text and html_text:
@@ -214,6 +274,7 @@ class ClipboardStore:
             item_id = int(cur.lastrowid)
             self._con.commit()
             self._prune_unpinned_locked()
+            self._bump_history_gen()
             row = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return self._row_to_item(row) if row else None
 
@@ -234,8 +295,15 @@ class ClipboardStore:
 
         token = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:10]}"
         blob_file = self._blobs / f"{token}{ext}"
+        tmp_blob = blob_file.with_suffix(".tmp")
         thumb_file = self._thumbs / f"{token}.png"
-        blob_file.write_bytes(image_bytes)
+        try:
+            tmp_blob.write_bytes(image_bytes)
+            tmp_blob.replace(blob_file)
+        except OSError:
+            tmp_blob.unlink(missing_ok=True)
+            return None
+
         w, h, thumb_path = _render_image_thumb(image_bytes, mime_type, thumb_file)
         if w == 0 or h == 0:
             blob_file.unlink(missing_ok=True)
@@ -257,11 +325,11 @@ class ClipboardStore:
             item_id = int(cur.lastrowid)
             self._con.commit()
             self._prune_unpinned_locked()
+            self._bump_history_gen()
             row = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return self._row_to_item(row) if row else None
 
     def list_items(self) -> list[ClipItem]:
-        """Return items in strict reverse-chronological order (pinned items stay in place)."""
         with self._lock:
             rows = self._con.execute(
                 "SELECT * FROM items ORDER BY created_at DESC, id DESC"
@@ -279,7 +347,6 @@ class ClipboardStore:
             return int(row[0]) if row else 0
 
     def toggle_pin(self, item_id: int) -> bool | None:
-        """Toggle pin state in place (does NOT reorder). Returns new pinned bool."""
         with self._lock:
             row = self._con.execute("SELECT pinned FROM items WHERE id = ?", (item_id,)).fetchone()
             if not row:
@@ -289,6 +356,7 @@ class ClipboardStore:
             self._con.commit()
             if new_val == 0:
                 self._prune_unpinned_locked()
+            self._bump_history_gen()
             return bool(new_val)
 
     def delete_item(self, item_id: int) -> bool:
@@ -301,10 +369,10 @@ class ClipboardStore:
             self._con.execute("DELETE FROM items WHERE id = ?", (item_id,))
             self._con.commit()
             self._unlink_paths(row["blob_path"], row["thumb_path"])
+            self._bump_history_gen()
             return True
 
     def clear_unpinned(self) -> int:
-        """Delete all unpinned items while preserving pinned items (Win11 Clear all)."""
         with self._lock:
             rows = self._con.execute(
                 "SELECT blob_path, thumb_path FROM items WHERE pinned = 0"
@@ -313,6 +381,8 @@ class ClipboardStore:
             self._con.commit()
             for r in rows:
                 self._unlink_paths(r["blob_path"], r["thumb_path"])
+            if cur.rowcount:
+                self._bump_history_gen()
             return int(cur.rowcount)
 
     def _prune_unpinned_locked(self) -> None:
@@ -367,6 +437,7 @@ class ClipboardStore:
                 (kind, kind),
             )
             self._con.commit()
+            self._recents_gen[kind] = self._recents_gen.get(kind, 1) + 1
 
     def list_recents(self, kind: str, limit: int = 24) -> list[tuple[str, str]]:
         with self._lock:
