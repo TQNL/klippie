@@ -1,3 +1,3 @@
 """Klippie: Offline Windows 11-style clipboard & input panel for KDE Plasma 6 Wayland."""
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
