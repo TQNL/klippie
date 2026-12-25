@@ -1,4 +1,4 @@
-"""Fast (<1ms) live cursor placement, optional AT-SPI caret placement, & KDE LayerShellQt bridge."""
+"""Centered active-monitor placement, optional pointer/AT-SPI modes, & KDE LayerShellQt bridge."""
 
 from __future__ import annotations
 
@@ -267,39 +267,75 @@ def _find_focused_text(node: Any, Atspi: Any, depth: int) -> tuple[int, int, int
     return None
 
 
+def _active_output_screen():
+    """Return the active monitor QScreen (via KWin activeOutputName on Wayland, else primaryScreen)."""
+    screens = QGuiApplication.screens()
+    if len(screens) > 1:
+        try:
+            from gi.repository import Gio
+
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                "org.kde.KWin",
+                "/KWin",
+                "org.kde.KWin",
+                "activeOutputName",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                150,
+                None,
+            )
+            out_name = res.unpack()[0] if res else ""
+            if out_name:
+                for sc in screens:
+                    if sc.name() == out_name:
+                        return sc
+        except Exception:
+            pass
+    return QGuiApplication.primaryScreen() or (screens[0] if screens else None)
+
+
 def compute_spawn_position(panel_w: int, panel_h: int) -> tuple[QPoint, QRect]:
-    """Compute clamped logical (x, y) on active screen: optional AT-SPI caret -> live cursor -> bottom-right."""
-    cursor = _query_x11_pointer_logical()
-    if cursor is None or (cursor.x() == 0 and cursor.y() == 0):
-        cursor = QCursor.pos()
+    """Compute clamped logical (x, y) on active monitor: centered by default (opt-in cursor/AT-SPI)."""
+    cfg = load_config()
+    mode = str(cfg.get("placement_mode", "center") or "center").lower()
+    margin = 10
 
-    screen = QGuiApplication.screenAt(cursor) or QGuiApplication.primaryScreen()
+    if mode != "center":
+        cursor = _query_x11_pointer_logical()
+        if cursor is None or (cursor.x() == 0 and cursor.y() == 0):
+            cursor = QCursor.pos()
+        screen = QGuiApplication.screenAt(cursor) or _active_output_screen()
+        avail = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
+
+        caret = _query_atspi_caret_rect(timeout_s=0.03)
+        if caret is not None:
+            cx, cy, _cw, ch = caret
+            x = cx
+            y = cy + ch + 4
+            if y + panel_h > avail.bottom() - margin:
+                y = cy - panel_h - 4
+            return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
+
+        if (cursor.x() > avail.left() + 4 or cursor.y() > avail.top() + 4) and avail.contains(cursor):
+            x = cursor.x() + 12
+            y = cursor.y() + 12
+            if x + panel_w > avail.right() - margin:
+                x = cursor.x() - panel_w - 12
+            if y + panel_h > avail.bottom() - margin:
+                y = cursor.y() - panel_h - 12
+            return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
+
+    # Default: clean optical center on the active monitor (slightly above geometric center, clear of taskbar)
+    screen = _active_output_screen()
     avail = screen.availableGeometry() if screen is not None else QRect(0, 0, 1920, 1080)
-    margin = 6
-
-    # Optional Tier 1: Focused text caret via AT-SPI
-    caret = _query_atspi_caret_rect(timeout_s=0.03)
-    if caret is not None:
-        cx, cy, _cw, ch = caret
-        x = cx
-        y = cy + ch + 4
-        if y + panel_h > avail.bottom() - margin:
-            y = cy - panel_h - 4
-        return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
-
-    # Tier 2: Instant live mouse cursor (clamped to active monitor above taskbar)
-    if (cursor.x() > avail.left() + 4 or cursor.y() > avail.top() + 4) and avail.contains(cursor):
-        x = cursor.x() + 12
-        y = cursor.y() + 12
-        if x + panel_w > avail.right() - margin:
-            x = cursor.x() - panel_w - 12
-        if y + panel_h > avail.bottom() - margin:
-            y = cursor.y() - panel_h - 12
-        return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
-
-    # Tier 3: Windows 11 default bottom-right above taskbar
-    x = avail.right() - panel_w - 8
-    y = avail.bottom() - panel_h - 8
+    work_h = avail.height()
+    # On Wayland, availableGeometry() may include a bottom panel (~46 px); keep bottom drag/clamp margin safe
+    if screen is not None and avail == screen.geometry() and work_h >= 600:
+        avail = QRect(avail.left(), avail.top(), avail.width(), work_h - 48)
+    x = avail.left() + (avail.width() - panel_w) // 2
+    y = avail.top() + int((avail.height() - panel_h) * 0.44)
     return _clamp_point(x, y, panel_w, panel_h, avail, margin), avail
 
 

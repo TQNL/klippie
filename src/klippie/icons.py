@@ -1,4 +1,4 @@
-"""Crisp HiDPI Windows 11 Fluent vector icons for Klippie (exact-DPR rendering + LRU cache)."""
+"""Crisp HiDPI geometric vector icons for Klippie (exact-DPR rendering + LRU cache)."""
 
 from __future__ import annotations
 
@@ -60,16 +60,21 @@ def _cached_icon(name: str, color: str, size: int, dpr: float) -> QIcon:
         p.drawLine(QPointF(s * 0.44, s * 0.26), QPointF(s * 0.20, cy))
         p.drawLine(QPointF(s * 0.44, s * 0.74), QPointF(s * 0.20, cy))
 
-    elif name == "win_key":
-        # 4-pane Windows logo inside keycap
+    elif name == "klippie_mark":
+        # Crisp architectural layered-clipboard mark (distinct Klippie emblem)
+        p.setPen(_pen(color, 1.55))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        # Sharp outer board
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.22, s * 0.68, s * 0.66), 1.5, 1.5)
+        # Top clip bar (filled accent block)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
-        gap = s * 0.08
-        pad = s * 0.16
-        cell = (s - 2 * pad - gap) / 2.0
-        for r in range(2):
-            for col in range(2):
-                p.drawRect(QRectF(pad + col * (cell + gap), pad + r * (cell + gap), cell, cell))
+        p.drawRoundedRect(QRectF(s * 0.34, s * 0.10, s * 0.32, s * 0.18), 1.0, 1.0)
+        # Two crisp stacked history bars inside
+        p.drawRect(QRectF(s * 0.30, s * 0.44, s * 0.40, s * 0.11))
+        p.setOpacity(0.55)
+        p.drawRect(QRectF(s * 0.30, s * 0.64, s * 0.28, s * 0.10))
+        p.setOpacity(1.0)
 
     elif name == "tab_home":
         # Heart overlapping rounded square (Win11 Recently Used / Home)

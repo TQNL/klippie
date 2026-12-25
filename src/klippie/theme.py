@@ -1,4 +1,4 @@
-"""Windows 11 26H2 Fluent Light & Dark theme palette (auto-follows KDE Plasma kdeglobals)."""
+"""Refined architectural Light & Dark theme palette for Klippie (auto-follows KDE Plasma kdeglobals)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ class ThemePalette:
     is_dark: bool
     window_bg: str
     window_border: str
+    divider: str
     card_bg: str
     card_hover: str
     card_pressed: str
@@ -24,9 +25,6 @@ class ThemePalette:
     button_border: str
     input_bg: str
     input_border: str
-    keycap_bg: str
-    keycap_border: str
-    keycap_fg: str
     focus_ring: str
     accent: str
     accent_hover: str
@@ -41,67 +39,63 @@ class ThemePalette:
     shadow_alpha: int
 
 
-# Sampled directly from native Windows 11 26H2 Light/Dark captures
+# Refined crisp Light & Dark slate palettes (auto-following KDE Plasma)
 LIGHT_PALETTE = ThemePalette(
     is_dark=False,
-    window_bg="#F1F1F1",
-    window_border="#B6B6B6",
-    card_bg="#FBFBFB",
-    card_hover="#F5F5F5",
-    card_pressed="#EDEDED",
-    card_border="#DEDEDE",
-    button_bg="#FBFBFB",
-    button_hover="#F3F3F3",
-    button_pressed="#EAEAEA",
-    button_border="#DEDEDE",
+    window_bg="#F7F8FA",
+    window_border="#C5CBD4",
+    divider="#E2E6ED",
+    card_bg="#FFFFFF",
+    card_hover="#F2F4F8",
+    card_pressed="#E8ECF3",
+    card_border="#DCE1E8",
+    button_bg="#FFFFFF",
+    button_hover="#EEF1F6",
+    button_pressed="#E2E7F0",
+    button_border="#CFD5DF",
     input_bg="#FFFFFF",
-    input_border="#D6D6D6",
-    keycap_bg="#EFEFEF",
-    keycap_border="#CCCCCC",
-    keycap_fg="#4A4A4A",
-    focus_ring="#000000",
-    accent="#0067C0",
-    accent_hover="#1975C5",
-    text="#191919",
-    text_muted="#5C5C5C",
-    pin_filled="#191919",
-    scrollbar="#898989",
-    scrollbar_hover="#6E6E6E",
-    thumb_backing="#D3D3D3",
+    input_border="#C9D0DB",
+    focus_ring="#2563EB",
+    accent="#2563EB",
+    accent_hover="#1D4ED8",
+    text="#111827",
+    text_muted="#5B6472",
+    pin_filled="#2563EB",
+    scrollbar="#B0B8C5",
+    scrollbar_hover="#8690A2",
+    thumb_backing="#E2E5EA",
     tooltip_bg="#FFFFFF",
-    tooltip_border="#D4D4D4",
-    shadow_alpha=56,
+    tooltip_border="#CFD5DF",
+    shadow_alpha=52,
 )
 
 DARK_PALETTE = ThemePalette(
     is_dark=True,
-    window_bg="#222222",
-    window_border="#414141",
-    card_bg="#2E2E2E",
-    card_hover="#353535",
-    card_pressed="#3D3D3D",
-    card_border="#3A3A3A",
-    button_bg="#2F2F2F",
-    button_hover="#383838",
-    button_pressed="#404040",
-    button_border="#3D3D3D",
-    input_bg="#2B2B2B",
-    input_border="#444444",
-    keycap_bg="#2F2F2F",
-    keycap_border="#4A4A4A",
-    keycap_fg="#D0D0D0",
-    focus_ring="#FFFFFF",
-    accent="#4CC2FF",
-    accent_hover="#6CD0FF",
-    text="#FFFFFF",
-    text_muted="#CFCFCF",
-    pin_filled="#FFFFFF",
-    scrollbar="#979797",
-    scrollbar_hover="#B5B5B5",
-    thumb_backing="#D3D3D3",  # Neutral light gray in BOTH modes per Win11
-    tooltip_bg="#2C2C2C",
-    tooltip_border="#464646",
-    shadow_alpha=135,
+    window_bg="#181A1F",
+    window_border="#343944",
+    divider="#272B34",
+    card_bg="#21242C",
+    card_hover="#282C36",
+    card_pressed="#303542",
+    card_border="#303542",
+    button_bg="#232731",
+    button_hover="#2D323F",
+    button_pressed="#363C4B",
+    button_border="#373D4C",
+    input_bg="#14161B",
+    input_border="#363C4A",
+    focus_ring="#60A5FA",
+    accent="#60A5FA",
+    accent_hover="#93C5FD",
+    text="#F3F4F6",
+    text_muted="#9CA3AF",
+    pin_filled="#60A5FA",
+    scrollbar="#4C5364",
+    scrollbar_hover="#6E778B",
+    thumb_backing="#D3D3D3",  # Neutral light backing so dark transparent captures remain readable
+    tooltip_bg="#21242C",
+    tooltip_border="#3A404F",
+    shadow_alpha=145,
 )
 
 

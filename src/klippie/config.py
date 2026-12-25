@@ -12,12 +12,13 @@ APP_NAME = "Klippie"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "theme": "auto",  # "auto" (follows KDE Light/Dark), "light", "dark"
+    "placement_mode": "center",  # "center" (active monitor optical center), "cursor"
     "max_unpinned_items": 25,
     "max_item_bytes": 12 * 1024 * 1024,  # 12 MiB cap for high-res screenshots
     "skin_tone": 0,  # 0=default yellow, 1..5=Fitzpatrick tones
     "paste_delay_ms": 80,
     "emoji_reopen_after_insert": True,
-    "use_atspi_caret": False,  # False = instant (<1ms) live cursor placement; True = try AT-SPI caret first
+    "use_atspi_caret": False,
 }
 
 _cfg_cache: tuple[int, dict[str, Any]] | None = None

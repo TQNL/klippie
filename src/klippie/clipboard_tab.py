@@ -39,8 +39,8 @@ from .icons import make_icon
 from .store import ClipItem, ClipboardStore
 from .theme import ThemePalette
 
-CARD_HEIGHT = 76
-DRAWER_TILE_W = 60
+CARD_HEIGHT = 82
+DRAWER_TILE_W = 64
 DRAWER_GAP = 6
 
 _THUMB_CACHE: dict[str, QPixmap] = {}
@@ -179,14 +179,14 @@ class _CardFaceWidget(QWidget):
         p.setBrush(QColor(bg))
         if self._focused:
             p.setPen(QPen(QColor(pal.focus_ring), 2.0))
-            p.drawRoundedRect(QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 4.0, 4.0)
+            p.drawRoundedRect(QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 2.0, 2.0)
         else:
             p.setPen(QPen(QColor(pal.card_border), 1.0))
-            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 4.0, 4.0)
+            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 2.0, 2.0)
 
         content_right = self.width() - 40
         if self.item.is_image and self._pixmap is not None:
-            pad = 4
+            pad = 5
             max_h = CARD_HEIGHT - 2 * pad
             max_w = max(24, content_right - pad - 4)
             pw, ph = self._pixmap.width(), self._pixmap.height()
@@ -197,7 +197,7 @@ class _CardFaceWidget(QWidget):
                 dy = (CARD_HEIGHT - dh) // 2
                 target = QRectF(pad, dy, dw, dh)
                 clip = QPainterPath()
-                clip.addRoundedRect(target, 4.0, 4.0)
+                clip.addRoundedRect(target, 2.0, 2.0)
                 p.save()
                 p.setClipPath(clip)
                 p.fillRect(target, QColor(pal.thumb_backing))
@@ -209,12 +209,12 @@ class _CardFaceWidget(QWidget):
             p.setFont(font)
             p.setPen(QColor(pal.text))
             fm = QFontMetrics(font)
-            line_h = max(19, fm.lineSpacing())
-            avail_w = max(20, content_right - 14)
+            line_h = max(20, fm.lineSpacing())
+            avail_w = max(20, content_right - 16)
             lines = _wrap_three_lines_hard_clip(self.item.preview_text, fm, avail_w)
-            y = 10
+            y = 11
             p.save()
-            p.setClipRect(QRect(12, 8, avail_w, CARD_HEIGHT - 16))
+            p.setClipRect(QRect(12, 9, avail_w, CARD_HEIGHT - 18))
             for line in lines[:3]:
                 p.drawText(
                     QRect(12, y, avail_w, line_h),
@@ -440,12 +440,12 @@ class ClipboardTab(QWidget):
         self._container = QWidget()
         self._container.setObjectName("clipContainer")
         self._vbox = QVBoxLayout(self._container)
-        self._vbox.setContentsMargins(16, 6, 16, 14)
-        self._vbox.setSpacing(10)
+        self._vbox.setContentsMargins(14, 10, 14, 14)
+        self._vbox.setSpacing(8)
 
         # Scrollable sub-header: "Clipboard" + subtle search button + dynamic "Clear all"
         hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 4)
+        hdr.setContentsMargins(0, 0, 0, 2)
         hdr.setSpacing(6)
         self.title_lbl = QLabel("Clipboard")
         hdr.addWidget(self.title_lbl)
@@ -470,7 +470,7 @@ class ClipboardTab(QWidget):
         self._cards_host = QWidget()
         self._cards_layout = QVBoxLayout(self._cards_host)
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
-        self._cards_layout.setSpacing(10)
+        self._cards_layout.setSpacing(8)
         self._vbox.addWidget(self._cards_host)
 
         self._empty_box = QWidget()
@@ -542,15 +542,15 @@ class ClipboardTab(QWidget):
             f"  background: {palette.input_bg};"
             f"  border: 1px solid {palette.input_border};"
             f"  border-bottom: 2px solid {palette.accent};"
-            f"  border-radius: 4px;"
+            f"  border-radius: 2px;"
             f"}}"
-            f"QPushButton[cardBtn='true'] {{ background: transparent; border: none; border-radius: 4px; }}"
+            f"QPushButton[cardBtn='true'] {{ background: transparent; border: none; border-radius: 2px; }}"
             f"QPushButton[cardBtn='true']:hover {{ background: {btn_hover}; }}"
             f"QPushButton[cardBtn='true']:pressed {{ background: {btn_press}; }}"
             f"QPushButton[drawerTile='true'] {{"
             f"  background: {palette.card_bg};"
             f"  border: 1px solid {palette.card_border};"
-            f"  border-radius: 4px;"
+            f"  border-radius: 2px;"
             f"}}"
             f"QPushButton[drawerTile='true']:hover {{ background: {palette.card_hover}; }}"
             f"QPushButton[drawerTile='true']:pressed {{ background: {palette.card_pressed}; }}"
@@ -562,27 +562,27 @@ class ClipboardTab(QWidget):
         self._filter_close.setIcon(make_icon("close", palette.text_muted, 10))
         self._filter_close.setIconSize(QSize(10, 10))
         self._filter_close.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; border-radius: 4px; }}"
+            f"QPushButton {{ background: transparent; border: none; border-radius: 2px; }}"
             f"QPushButton:hover {{ background: {btn_hover}; }}"
         )
 
         self.scroll.setStyleSheet(
             f"QScrollArea {{ background: transparent; border: none; }}"
             f"QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px 1px 2px 1px; }}"
-            f"QScrollBar::handle:vertical {{ background: {palette.scrollbar}; border-radius: 2px; min-height: 28px; }}"
+            f"QScrollBar::handle:vertical {{ background: {palette.scrollbar}; border-radius: 1px; min-height: 28px; }}"
             f"QScrollBar::handle:vertical:hover {{ background: {palette.scrollbar_hover}; }}"
             f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
             f"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}"
         )
         self._container.setStyleSheet("background: transparent;")
         self.title_lbl.setStyleSheet(
-            f"color: {palette.text}; font-size: 16px; font-weight: 400; background: transparent;"
+            f"color: {palette.text}; font-size: 14.5px; font-weight: 600; background: transparent;"
         )
         self.search_toggle_btn.setIcon(make_icon("search", palette.text_muted, 14))
         self.search_toggle_btn.setIconSize(QSize(14, 14))
         self.search_toggle_btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; border-radius: 4px; }}"
-            f"QPushButton:hover {{ background: {btn_hover}; }}"
+            f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
+            f"QPushButton:hover {{ background: {btn_hover}; border-color: {palette.button_border}; }}"
             f"QPushButton:pressed {{ background: {btn_press}; }}"
         )
         self.clear_btn.setStyleSheet(
@@ -590,9 +590,10 @@ class ClipboardTab(QWidget):
             f"  background: {palette.button_bg};"
             f"  color: {palette.text};"
             f"  border: 1px solid {palette.button_border};"
-            f"  border-radius: 4px;"
-            f"  padding: 0px 12px;"
-            f"  font-size: 12.5px;"
+            f"  border-radius: 2px;"
+            f"  padding: 0px 11px;"
+            f"  font-size: 12px;"
+            f"  font-weight: 500;"
             f"}}"
             f"QPushButton:hover {{ background: {palette.button_hover}; }}"
             f"QPushButton:pressed {{ background: {palette.button_pressed}; }}"

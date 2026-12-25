@@ -446,10 +446,10 @@ KAOMOJI_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
 )
 
-# Exact Windows 11 Symbols categories
+# Default Recent symbols (14 items = exact 2x7 grid)
 DEFAULT_RECENT_SYMBOLS: tuple[str, ...] = (
-    "–", "—", "€", "£", "¥", "©",
-    "←", "→", "é", "•", "°", "²",
+    "–", "—", "€", "£", "¥", "©", "×",
+    "←", "→", "é", "•", "°", "²", "±",
 )
 
 SYMBOL_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (

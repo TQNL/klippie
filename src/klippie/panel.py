@@ -1,4 +1,4 @@
-"""Windows 11 26H2 floating 360x400 Fluent panel (smooth Wayland drag, fast cached tabs, keyboard nav)."""
+"""Klippie floating 420x480 crisp architectural panel (centered spawn, smooth Wayland drag, fast cached tabs)."""
 
 from __future__ import annotations
 
@@ -23,13 +23,21 @@ from .placement import LAYER_SHELL, _clamp_point, compute_spawn_position
 from .store import ClipboardStore
 from .theme import ThemePalette, current_palette
 
-PANEL_W = 360
-PANEL_H = 400
+PANEL_W = 420
+PANEL_H = 480
 SHADOW_PAD = 12
+
+_TAB_SUBTITLES: dict[str, str] = {
+    "clipboard": "Clipboard",
+    "home": "Recent",
+    "emoji": "Emoji",
+    "kaomoji": "Kaomoji",
+    "symbols": "Symbols",
+}
 
 
 class _TabButton(QPushButton):
-    """Top/category tab button with centered 16x3 WinUI accent pill underneath when active."""
+    """Sharp top/category tab button with crisp 2px rectangular accent underline when active."""
 
     def __init__(self, tooltip: str, palette: ThemePalette, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -65,53 +73,22 @@ class _TabButton(QPushButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         pal = self._palette
         if self._hovered:
-            bg = QColor(255, 255, 255, 18) if pal.is_dark else QColor(0, 0, 0, 11)
+            bg = QColor(255, 255, 255, 16) if pal.is_dark else QColor(17, 24, 39, 10)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)
-            p.drawRoundedRect(QRectF(2, 2, self.width() - 4, self.height() - 4), 5.0, 5.0)
+            p.drawRoundedRect(QRectF(2, 3, self.width() - 4, self.height() - 6), 2.0, 2.0)
         p.end()
         super().paintEvent(event)
         if self._active:
             p2 = QPainter(self)
-            p2.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             p2.setPen(Qt.PenStyle.NoPen)
             p2.setBrush(QColor(pal.accent))
-            pill_w = 16.0
-            pill_h = 3.0
-            px = (self.width() - pill_w) / 2.0
-            py = self.height() - pill_h - 1.5
-            p2.drawRoundedRect(QRectF(px, py, pill_w, pill_h), 1.5, 1.5)
+            bar_w = min(28.0, max(18.0, self.width() * 0.42))
+            bar_h = 2.0
+            px = (self.width() - bar_w) / 2.0
+            py = self.height() - bar_h
+            p2.drawRect(QRectF(px, py, bar_w, bar_h))
             p2.end()
-
-
-class _KeycapBadge(QWidget):
-    """Subtle inline Windows 11 keycap badge ([⊞] and [.]) in the header."""
-
-    def __init__(self, kind: str, palette: ThemePalette, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._kind = kind
-        self._palette = palette
-        self.setFixedSize(20, 20)
-
-    def apply_theme(self, palette: ThemePalette) -> None:
-        self._palette = palette
-        self.update()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pal = self._palette
-        p.setBrush(QColor(pal.keycap_bg))
-        p.setPen(QPen(QColor(pal.keycap_border), 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 3.5, 3.5)
-        if self._kind == "win":
-            ico = make_icon("win_key", pal.keycap_fg, 13)
-            ico.paint(p, QRect(3, 3, 14, 14))
-        else:
-            p.setPen(QPen(QColor(pal.keycap_fg), 1.3))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QRectF(8.0, 10.5, 4.0, 4.0))
-        p.end()
 
 
 class _HorizScrollArea(QScrollArea):
@@ -173,25 +150,32 @@ class KlippiePanel(QWidget):
         sv.setContentsMargins(1, 1, 1, 1)
         sv.setSpacing(0)
 
-        # 1. Top Header Bar (~36 px): "Emoji and more [⊞] [.]" + × (full drag surface)
+        # 1. Top Header Bar (38 px): Klippie mark + "Klippie" + active view subtitle + × (full drag surface)
         self._header = QWidget(self._surface)
-        self._header.setFixedHeight(36)
+        self._header.setFixedHeight(38)
         self._header.setCursor(Qt.CursorShape.SizeAllCursor)
         self._header.installEventFilter(self)
         hl = QHBoxLayout(self._header)
-        hl.setContentsMargins(16, 4, 6, 0)
-        hl.setSpacing(6)
+        hl.setContentsMargins(14, 4, 8, 0)
+        hl.setSpacing(7)
 
-        self._header_title = QLabel("Emoji and more")
+        self._brand_ico = QLabel(self._header)
+        self._brand_ico.setFixedSize(16, 16)
+        hl.addWidget(self._brand_ico)
+
+        self._header_title = QLabel("Klippie")
         hl.addWidget(self._header_title)
-        self._win_badge = _KeycapBadge("win", self._palette, self._header)
-        self._dot_badge = _KeycapBadge("dot", self._palette, self._header)
-        hl.addWidget(self._win_badge)
-        hl.addWidget(self._dot_badge)
+
+        self._header_sep = QLabel("·")
+        hl.addWidget(self._header_sep)
+
+        self._header_sub = QLabel("Clipboard")
+        hl.addWidget(self._header_sub)
+
         hl.addStretch(1)
 
         self._close_btn = QPushButton(self._header)
-        self._close_btn.setFixedSize(30, 30)
+        self._close_btn.setFixedSize(28, 28)
         self._close_btn.setToolTip("Close (Esc)")
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -199,52 +183,54 @@ class KlippiePanel(QWidget):
         hl.addWidget(self._close_btn)
         sv.addWidget(self._header)
 
-        # 2. Sticky Nav Bar (~42 px)
+        # 2. Sticky Nav Bar (40 px) + crisp 1 px bottom hairline divider
         self._nav_stack = QStackedWidget(self._surface)
-        self._nav_stack.setFixedHeight(42)
+        self._nav_stack.setFixedHeight(40)
         sv.addWidget(self._nav_stack)
 
-        # 2a. Top 5-icon Tab Bar (Home, Emoji, Kaomoji, Symbols, Clipboard — GIF omitted offline)
+        self._nav_divider = QWidget(self._surface)
+        self._nav_divider.setFixedHeight(1)
+        sv.addWidget(self._nav_divider)
+
+        # 2a. Clipboard-first balanced 5-tab bar (distributed symmetrically across 420 px)
         self._top_tabs_bar = QWidget()
         tl = QHBoxLayout(self._top_tabs_bar)
-        tl.setContentsMargins(14, 2, 14, 2)
-        tl.setSpacing(8)
+        tl.setContentsMargins(10, 0, 10, 0)
+        tl.setSpacing(4)
         self._top_tab_btns: dict[str, _TabButton] = {}
         tab_specs = (
+            ("clipboard", "Clipboard history (Win+V)", "tab_clipboard"),
             ("home", "Recently used (Win+.)", "tab_home"),
             ("emoji", "Emoji", "tab_emoji"),
             ("kaomoji", "Kaomoji", "tab_kaomoji"),
             ("symbols", "Symbols", "tab_symbols"),
-            ("clipboard", "Clipboard history (Win+V)", "tab_clipboard"),
         )
         for tid, tip, icon_name in tab_specs:
             btn = _TabButton(tip, self._palette, parent=self._top_tabs_bar)
-            btn.setFixedSize(40, 36)
+            btn.setFixedHeight(38)
             btn.setProperty("icon_name", icon_name)
             btn.clicked.connect(lambda _c=False, t=tid: self.switch_tab(t))
-            tl.addWidget(btn)
+            tl.addWidget(btn, 1)
             self._top_tab_btns[tid] = btn
-        tl.addStretch(1)
         self._nav_stack.addWidget(self._top_tabs_bar)
 
-        # 2b. Emoji sub-nav (← + 7 category icons)
+        # 2b. Emoji sub-nav (← + 7 category icons, distributed cleanly)
         self._emoji_nav = QWidget()
         el = QHBoxLayout(self._emoji_nav)
-        el.setContentsMargins(10, 2, 10, 2)
-        el.setSpacing(4)
-        self._emoji_back = _TabButton("Back", self._palette, parent=self._emoji_nav)
-        self._emoji_back.setFixedSize(36, 36)
+        el.setContentsMargins(10, 0, 10, 0)
+        el.setSpacing(2)
+        self._emoji_back = _TabButton("Back to Recent", self._palette, parent=self._emoji_nav)
+        self._emoji_back.setFixedHeight(38)
         self._emoji_back.clicked.connect(lambda: self.switch_tab("home"))
-        el.addWidget(self._emoji_back)
+        el.addWidget(self._emoji_back, 1)
         self._emoji_cat_btns: dict[str, _TabButton] = {}
         for cid, label, icon_name in EMOJI_CATEGORIES:
             btn = _TabButton(label, self._palette, parent=self._emoji_nav)
-            btn.setFixedSize(38, 36)
+            btn.setFixedHeight(38)
             btn.setProperty("icon_name", icon_name)
             btn.clicked.connect(lambda _c=False, c=cid: self._select_emoji_cat(c))
-            el.addWidget(btn)
+            el.addWidget(btn, 1)
             self._emoji_cat_btns[cid] = btn
-        el.addStretch(1)
         self._nav_stack.addWidget(self._emoji_nav)
 
         # 2c & 2d. Scrollable text sub-navs (Kaomoji & Symbols) with bidirectional < > buttons
@@ -392,30 +378,44 @@ class KlippiePanel(QWidget):
             self._palette = pal
             self._apply_theme()
 
+    def _sync_top_tab_icons(self) -> None:
+        pal = self._palette
+        for tid, btn in self._top_tab_btns.items():
+            is_active = tid == self._active_tab
+            btn.set_active(is_active)
+            iname = btn.property("icon_name")
+            ico_size = 20 if iname == "tab_kaomoji" else 18
+            color = pal.text if is_active else pal.text_muted
+            btn.setIcon(make_icon(iname, color, ico_size))
+            btn.setIconSize(QSize(ico_size, ico_size))
+
     def _apply_theme(self) -> None:
         pal = self._palette
+        self._brand_ico.setPixmap(make_icon("klippie_mark", pal.accent, 16).pixmap(16, 16))
         self._header_title.setStyleSheet(
-            f"color: {pal.text}; font-size: 13px; font-weight: 400; background: transparent;"
+            f"color: {pal.text}; font-size: 13px; font-weight: 600; background: transparent;"
         )
-        self._win_badge.apply_theme(pal)
-        self._dot_badge.apply_theme(pal)
+        self._header_sep.setStyleSheet(
+            f"color: {pal.text_muted}; font-size: 13px; background: transparent;"
+        )
+        self._header_sub.setStyleSheet(
+            f"color: {pal.text_muted}; font-size: 12.5px; font-weight: 400; background: transparent;"
+        )
+        self._nav_divider.setStyleSheet(f"background: {pal.divider};")
 
-        hover_bg = "rgba(255,255,255,20)" if pal.is_dark else "rgba(0,0,0,12)"
-        press_bg = "rgba(255,255,255,30)" if pal.is_dark else "rgba(0,0,0,20)"
-        self._close_btn.setIcon(make_icon("close", pal.text, 12))
+        hover_bg = "rgba(255,255,255,18)" if pal.is_dark else "rgba(17,24,39,10)"
+        press_bg = "rgba(255,255,255,28)" if pal.is_dark else "rgba(17,24,39,18)"
+        self._close_btn.setIcon(make_icon("close", pal.text_muted, 12))
         self._close_btn.setIconSize(QSize(12, 12))
         self._close_btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; border-radius: 5px; }}"
+            f"QPushButton {{ background: transparent; border: none; border-radius: 2px; }}"
             f"QPushButton:hover {{ background: {hover_bg}; }}"
             f"QPushButton:pressed {{ background: {press_bg}; }}"
         )
 
         for _tid, btn in self._top_tab_btns.items():
             btn.set_palette(pal)
-            iname = btn.property("icon_name")
-            ico_size = 20 if iname == "tab_kaomoji" else 18
-            btn.setIcon(make_icon(iname, pal.text, ico_size))
-            btn.setIconSize(QSize(ico_size, ico_size))
+        self._sync_top_tab_icons()
 
         for b in (self._emoji_back, self._kaomoji_back, self._symbols_back):
             b.set_palette(pal)
@@ -441,7 +441,7 @@ class KlippiePanel(QWidget):
                 else:
                     btn.setStyleSheet(
                         f"QPushButton {{ background: transparent; border: none; color: {pal.text};"
-                        f" font-size: 13px; padding: 0px 6px; }}"
+                        f" font-size: 12.5px; padding: 0px 6px; }}"
                     )
             for child in bar.findChildren(QPushButton):
                 side = child.property("scroll_chevron")
@@ -450,7 +450,7 @@ class KlippiePanel(QWidget):
                     child.setIcon(make_icon(ico, pal.text_muted, 11))
                     child.setIconSize(QSize(11, 11))
                     child.setStyleSheet(
-                        f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px; }}"
+                        f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 2px; }}"
                         f"QPushButton:hover {{ background: {pal.button_hover}; }}"
                     )
 
@@ -465,14 +465,13 @@ class KlippiePanel(QWidget):
         if tab_id not in self._tab_widgets:
             tab_id = "clipboard"
         self._active_tab = tab_id
+        self._header_sub.setText(_TAB_SUBTITLES.get(tab_id, "Clipboard"))
         tab_w = self._tab_widgets[tab_id]
         if self._tab_themed.get(tab_id) != self._palette.is_dark:
             tab_w.apply_theme(self._palette)
             self._tab_themed[tab_id] = self._palette.is_dark
         self._content_stack.setCurrentWidget(tab_w)
-
-        for tid, btn in self._top_tab_btns.items():
-            btn.set_active(tid == tab_id)
+        self._sync_top_tab_icons()
 
         if tab_id in ("home", "clipboard"):
             self._nav_stack.setCurrentIndex(0)
@@ -739,11 +738,11 @@ class KlippiePanel(QWidget):
                 event.accept()
                 return
             if key == Qt.Key.Key_Down:
-                self.home_tab.move_focus(6)
+                self.home_tab.move_focus(7)
                 event.accept()
                 return
             if key == Qt.Key.Key_Up:
-                self.home_tab.move_focus(-6)
+                self.home_tab.move_focus(-7)
                 event.accept()
                 return
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -761,11 +760,11 @@ class KlippiePanel(QWidget):
                 event.accept()
                 return
             if key == Qt.Key.Key_Down:
-                self.emoji_tab.move_focus(6)
+                self.emoji_tab.move_focus(7)
                 event.accept()
                 return
             if key == Qt.Key.Key_Up:
-                self.emoji_tab.move_focus(-6)
+                self.emoji_tab.move_focus(-7)
                 event.accept()
                 return
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -805,11 +804,11 @@ class KlippiePanel(QWidget):
                 event.accept()
                 return
             if key == Qt.Key.Key_Down:
-                self.symbols_tab.move_focus(6)
+                self.symbols_tab.move_focus(7)
                 event.accept()
                 return
             if key == Qt.Key.Key_Up:
-                self.symbols_tab.move_focus(-6)
+                self.symbols_tab.move_focus(-7)
                 event.accept()
                 return
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -825,14 +824,14 @@ class KlippiePanel(QWidget):
         pal = self._palette
 
         base_rect = QRectF(SHADOW_PAD, SHADOW_PAD, PANEL_W, PANEL_H)
-        for i in range(6, 0, -1):
-            alpha = int(pal.shadow_alpha * (1.0 - i / 7.5) * 0.24)
-            shadow_r = base_rect.adjusted(-i * 1.3, -i * 0.7 + 2.0, i * 1.3, i * 1.7 + 2.0)
+        for i in range(5, 0, -1):
+            alpha = int(pal.shadow_alpha * (1.0 - i / 6.5) * 0.25)
+            shadow_r = base_rect.adjusted(-i * 1.2, -i * 0.6 + 2.0, i * 1.2, i * 1.6 + 2.0)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, max(2, alpha)))
-            p.drawRoundedRect(shadow_r, 8.0 + i * 0.6, 8.0 + i * 0.6)
+            p.drawRoundedRect(shadow_r, 4.0 + i * 0.5, 4.0 + i * 0.5)
 
         p.setBrush(QColor(pal.window_bg))
         p.setPen(QPen(QColor(pal.window_border), 1.0))
-        p.drawRoundedRect(base_rect.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
+        p.drawRoundedRect(base_rect.adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0)
         p.end()

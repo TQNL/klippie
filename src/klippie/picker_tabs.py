@@ -40,7 +40,7 @@ def _picker_scroll_qss(pal: ThemePalette) -> str:
     return (
         f"QScrollArea {{ background: transparent; border: none; }}"
         f"QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px 1px 2px 1px; }}"
-        f"QScrollBar::handle:vertical {{ background: {pal.scrollbar}; border-radius: 2px; min-height: 28px; }}"
+        f"QScrollBar::handle:vertical {{ background: {pal.scrollbar}; border-radius: 1px; min-height: 28px; }}"
         f"QScrollBar::handle:vertical:hover {{ background: {pal.scrollbar_hover}; }}"
         f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
         f"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}"
@@ -48,28 +48,28 @@ def _picker_scroll_qss(pal: ThemePalette) -> str:
 
 
 def _picker_body_qss(pal: ThemePalette) -> str:
-    """Single shared container stylesheet for all tiles & section headers inside the scroll body."""
-    hover_transparent = "rgba(255,255,255,18)" if pal.is_dark else "rgba(0,0,0,12)"
-    press_transparent = "rgba(255,255,255,28)" if pal.is_dark else "rgba(0,0,0,20)"
+    """Single shared container stylesheet for all sharp tiles & section headers inside the scroll body."""
+    hover_transparent = "rgba(255,255,255,16)" if pal.is_dark else "rgba(17,24,39,10)"
+    press_transparent = "rgba(255,255,255,26)" if pal.is_dark else "rgba(17,24,39,18)"
     return (
         f"#pickerBody {{ background: transparent; }}"
         f"QPushButton[tile='emoji'] {{"
-        f"  background: transparent; color: {pal.text}; border: 2px solid transparent; border-radius: 4px; padding: 2px;"
+        f"  background: transparent; color: {pal.text}; border: 2px solid transparent; border-radius: 2px; padding: 2px;"
         f"}}"
         f"QPushButton[tile='emoji']:hover {{ background: {hover_transparent}; }}"
         f"QPushButton[tile='emoji']:pressed {{ background: {press_transparent}; }}"
         f"QPushButton[tile='emoji'][kbdFocused='true'] {{ border: 2px solid {pal.focus_ring}; }}"
         f"QPushButton[tile='card'] {{"
-        f"  background: {pal.card_bg}; color: {pal.text}; border: 1px solid {pal.card_border}; border-radius: 4px; padding: 2px;"
+        f"  background: {pal.card_bg}; color: {pal.text}; border: 1px solid {pal.card_border}; border-radius: 2px; padding: 2px;"
         f"}}"
         f"QPushButton[tile='card']:hover {{ background: {pal.card_hover}; }}"
         f"QPushButton[tile='card']:pressed {{ background: {pal.card_pressed}; }}"
         f"QPushButton[tile='card'][kbdFocused='true'] {{ border: 2px solid {pal.focus_ring}; }}"
         f"QLabel[secHdr='true'] {{"
-        f"  color: {pal.text}; font-size: 14.5px; font-weight: 400; background: transparent; padding-top: 4px;"
+        f"  color: {pal.text}; font-size: 13.5px; font-weight: 600; background: transparent; padding-top: 4px;"
         f"}}"
         f"QPushButton[secChev='true'] {{"
-        f"  background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px;"
+        f"  background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 2px;"
         f"}}"
         f"QPushButton[secChev='true']:hover {{ background: {pal.button_hover}; }}"
     )
@@ -183,23 +183,23 @@ class _FluentSearchBar(QWidget):
             f"  background: {pal.input_bg};"
             f"  border: 1px solid {pal.input_border};"
             f"  border-bottom: 2px solid {pal.accent};"
-            f"  border-radius: 4px;"
+            f"  border-radius: 2px;"
             f"}}"
         )
         self._icon.setPixmap(make_icon("search", pal.text_muted, 15).pixmap(15, 15))
         self.edit.setStyleSheet(
-            f"QLineEdit {{ background: transparent; color: {pal.text}; font-size: 13.5px; border: none; }}"
+            f"QLineEdit {{ background: transparent; color: {pal.text}; font-size: 13px; border: none; }}"
         )
         self._clear_btn.setIcon(make_icon("close", pal.text_muted, 11))
         self._clear_btn.setIconSize(QSize(11, 11))
         self._clear_btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; border-radius: 4px; }}"
+            f"QPushButton {{ background: transparent; border: none; border-radius: 2px; }}"
             f"QPushButton:hover {{ background: {'rgba(255,255,255,20)' if pal.is_dark else 'rgba(0,0,0,12)'}; }}"
         )
 
 
 class _SkinToneBar(QWidget):
-    """Inline 6-circle Fitzpatrick skin-tone selector (Win11 People / Search)."""
+    """Inline 6-swatch Fitzpatrick skin-tone selector (sharp architectural squares)."""
 
     toneChanged = pyqtSignal(int)
 
@@ -210,12 +210,12 @@ class _SkinToneBar(QWidget):
         self._btns: list[QPushButton] = []
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 2, 4, 6)
-        lay.setSpacing(14)
+        lay.setContentsMargins(2, 2, 2, 6)
+        lay.setSpacing(12)
 
         for idx, (_mod, _color_hex, label) in enumerate(SKIN_TONES):
             btn = QPushButton()
-            btn.setFixedSize(26, 26)
+            btn.setFixedSize(24, 24)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setToolTip(label)
@@ -241,18 +241,18 @@ class _SkinToneBar(QWidget):
             fill = SKIN_TONES[idx][1]
             if idx == self._tone:
                 btn.setStyleSheet(
-                    f"QPushButton {{ background: {fill}; border: 2.5px solid {pal.accent}; border-radius: 13px; }}"
+                    f"QPushButton {{ background: {fill}; border: 2px solid {pal.accent}; border-radius: 3px; }}"
                 )
             else:
-                border_col = "rgba(255,255,255,35)" if pal.is_dark else "rgba(0,0,0,25)"
+                border_col = "rgba(255,255,255,35)" if pal.is_dark else "rgba(0,0,0,28)"
                 btn.setStyleSheet(
-                    f"QPushButton {{ background: {fill}; border: 1px solid {border_col}; border-radius: 13px; }}"
+                    f"QPushButton {{ background: {fill}; border: 1px solid {border_col}; border-radius: 3px; }}"
                     f"QPushButton:hover {{ border: 2px solid {pal.text_muted}; }}"
                 )
 
 
 class EmojiTab(QWidget):
-    """Windows 11 Emoji tab: Search emojis + inline 6-circle skin-tone bar + 6-column grid."""
+    """Offline Emoji tab: Search emojis + inline 6-swatch skin-tone bar + 7-column grid."""
 
     insertRequested = pyqtSignal(str, str)
     skinToneChanged = pyqtSignal(int)
@@ -268,10 +268,10 @@ class EmojiTab(QWidget):
         self._built_key: tuple[str, str, int, int] | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 4, 16, 8)
+        root.setContentsMargins(14, 10, 14, 10)
         root.setSpacing(8)
 
-        self.search_bar = _FluentSearchBar("Search emojis", palette, cols=6, parent=self)
+        self.search_bar = _FluentSearchBar("Search emojis", palette, cols=7, parent=self)
         self.search_bar.textChanged.connect(lambda _: self.rebuild(force=True))
         self.search_bar.enterPressed.connect(self.activate_focused)
         self.search_bar.navDelta.connect(self.move_focus)
@@ -336,12 +336,12 @@ class EmojiTab(QWidget):
 
     def _recent_entries(self) -> list[EmojiEntry]:
         by_char = {e.char: e for e in EMOJI_CATALOG}
-        stored = [val for val, _ in self._store.list_recents("emoji", limit=24)]
+        stored = [val for val, _ in self._store.list_recents("emoji", limit=28)]
         ordered: list[str] = []
         for ch in stored + list(DEFAULT_RECENT_EMOJIS):
             if ch not in ordered:
                 ordered.append(ch)
-            if len(ordered) >= 24:
+            if len(ordered) >= 28:
                 break
         return [
             by_char.get(ch, EmojiEntry(char=ch, name=ch, keywords=ch, category="recent", toneable=False))
@@ -380,11 +380,11 @@ class EmojiTab(QWidget):
                 show_tones = self._category == "people"
 
         self.tone_bar.setVisible(show_tones)
-        cols = 6
+        cols = 7
         for idx, entry in enumerate(entries):
             rendered = apply_skin_tone(entry.char, self._skin_tone, entry.toneable) if show_tones else entry.char
             tile = _make_tile(rendered, entry.name.title(), 26, False)
-            tile.setFixedSize(47, 46)
+            tile.setFixedSize(50, 48)
             tile.clicked.connect(lambda _c=False, ch=rendered, nm=entry.name: self.insertRequested.emit(ch, nm))
             self._grid.addWidget(tile, idx // cols, idx % cols)
             self._tiles.append((tile, rendered, entry.name))
@@ -449,7 +449,7 @@ class _SectionGridTab(QWidget):
         self._focused_idx = 0
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 4, 16, 8)
+        root.setContentsMargins(14, 10, 14, 10)
         root.setSpacing(0)
 
         self.scroll = QScrollArea(self)
@@ -478,12 +478,13 @@ class _SectionGridTab(QWidget):
         self._body.setStyleSheet(_picker_body_qss(pal))
 
     def _recent_values(self) -> list[str]:
-        stored = [val for val, _ in self._store.list_recents(self._kind, limit=12)]
+        limit = 14 if self._cols >= 7 else 12
+        stored = [val for val, _ in self._store.list_recents(self._kind, limit=limit)]
         merged: list[str] = []
         for v in stored + list(self._default_recents):
             if v not in merged:
                 merged.append(v)
-            if len(merged) >= 12:
+            if len(merged) >= limit:
                 break
         return merged
 
@@ -587,8 +588,8 @@ class KaomojiTab(_SectionGridTab):
             categories=KAOMOJI_CATEGORIES,
             default_recents=DEFAULT_RECENT_KAOMOJIS,
             cols=3,
-            tile_w=97,
-            tile_h=36,
+            tile_w=120,
+            tile_h=38,
             font_px=12,
             store=store,
             palette=palette,
@@ -602,8 +603,8 @@ class SymbolsTab(_SectionGridTab):
             kind="symbol",
             categories=SYMBOL_CATEGORIES,
             default_recents=DEFAULT_RECENT_SYMBOLS,
-            cols=6,
-            tile_w=46,
+            cols=7,
+            tile_w=48,
             tile_h=46,
             font_px=16,
             store=store,
@@ -613,7 +614,7 @@ class SymbolsTab(_SectionGridTab):
 
 
 class HomeTab(QWidget):
-    """Windows 11 Home / Recently Used hub (Win + . default, 100% offline: Emoji, Kaomoji, Symbols)."""
+    """Offline Recently Used hub (Win + . default: Emoji, Kaomoji, Symbols)."""
 
     insertRequested = pyqtSignal(str, str, str)
     openTabRequested = pyqtSignal(str)
@@ -630,10 +631,10 @@ class HomeTab(QWidget):
         self._built_key: tuple[str, int, int, int, int] | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 4, 16, 8)
+        root.setContentsMargins(14, 10, 14, 10)
         root.setSpacing(8)
 
-        self.search_bar = _FluentSearchBar("Search", palette, cols=6, parent=self)
+        self.search_bar = _FluentSearchBar("Search emojis", palette, cols=7, parent=self)
         self.search_bar.textChanged.connect(lambda _: self.rebuild(force=True))
         self.search_bar.enterPressed.connect(self.activate_focused)
         self.search_bar.navDelta.connect(self.move_focus)
@@ -733,11 +734,11 @@ class HomeTab(QWidget):
             for idx, entry in enumerate(matches):
                 ch = apply_skin_tone(entry.char, self._skin_tone, entry.toneable) if show_tones else entry.char
                 tile = _make_tile(ch, entry.name.title(), 26, False)
-                tile.setFixedSize(46, 46)
+                tile.setFixedSize(50, 48)
                 tile.clicked.connect(
                     lambda _c=False, v=ch, nm=entry.name: self.insertRequested.emit("emoji", v, nm)
                 )
-                grid.addWidget(tile, idx // 6, idx % 6)
+                grid.addWidget(tile, idx // 7, idx % 7)
                 self._tiles.append((tile, "emoji", ch, entry.name))
             self._body_lay.addWidget(grid_host)
             self._body_lay.addStretch(1)
@@ -745,25 +746,25 @@ class HomeTab(QWidget):
             self._update_focus(ensure_visible=False)
             return
 
-        # 1. Emoji section (2x6)
+        # 1. Emoji section (2x7)
         self._body_lay.addWidget(self._section_header("Emoji", "emoji"))
         emoji_host = QWidget()
         eg = QGridLayout(emoji_host)
         eg.setContentsMargins(0, 0, 0, 0)
         eg.setHorizontalSpacing(4)
         eg.setVerticalSpacing(4)
-        recent_e = [v for v, _ in self._store.list_recents("emoji", limit=12)]
+        recent_e = [v for v, _ in self._store.list_recents("emoji", limit=14)]
         merged_e: list[str] = []
         for ch in recent_e + list(DEFAULT_RECENT_EMOJIS):
             if ch not in merged_e:
                 merged_e.append(ch)
-            if len(merged_e) >= 12:
+            if len(merged_e) >= 14:
                 break
         for idx, ch in enumerate(merged_e):
             tile = _make_tile(ch, ch, 26, False)
-            tile.setFixedSize(46, 46)
+            tile.setFixedSize(50, 48)
             tile.clicked.connect(lambda _c=False, v=ch: self.insertRequested.emit("emoji", v, v))
-            eg.addWidget(tile, idx // 6, idx % 6)
+            eg.addWidget(tile, idx // 7, idx % 7)
             self._tiles.append((tile, "emoji", ch, ch))
         self._body_lay.addWidget(emoji_host)
 
@@ -782,33 +783,33 @@ class HomeTab(QWidget):
             if len(merged_k) >= 6:
                 break
         for idx, val in enumerate(merged_k):
-            tile = _make_tile(val, val, 12, True, max_w=97)
-            tile.setFixedSize(97, 36)
+            tile = _make_tile(val, val, 12, True, max_w=120)
+            tile.setFixedSize(120, 38)
             tile.clicked.connect(lambda _c=False, v=val: self.insertRequested.emit("kaomoji", v, v))
             kg.addWidget(tile, idx // 3, idx % 3)
             self._tiles.append((tile, "kaomoji", val, val))
         self._body_lay.addWidget(kao_host)
 
-        # 3. Symbols section (2x6)
+        # 3. Symbols section (2x7)
         self._body_lay.addWidget(self._section_header("Symbols", "symbols"))
         sym_host = QWidget()
         sg = QGridLayout(sym_host)
         sg.setContentsMargins(0, 0, 0, 0)
         sg.setHorizontalSpacing(6)
         sg.setVerticalSpacing(6)
-        recent_s = [v for v, _ in self._store.list_recents("symbol", limit=12)]
+        recent_s = [v for v, _ in self._store.list_recents("symbol", limit=14)]
         merged_s: list[str] = []
         for v in recent_s + list(DEFAULT_RECENT_SYMBOLS):
             if v not in merged_s:
                 merged_s.append(v)
-            if len(merged_s) >= 12:
+            if len(merged_s) >= 14:
                 break
         for idx, val in enumerate(merged_s):
             tip = symbol_tooltip(val)
             tile = _make_tile(val, tip, 16, True)
-            tile.setFixedSize(46, 44)
+            tile.setFixedSize(48, 46)
             tile.clicked.connect(lambda _c=False, v=val, t=tip: self.insertRequested.emit("symbol", v, t))
-            sg.addWidget(tile, idx // 6, idx % 6)
+            sg.addWidget(tile, idx // 7, idx % 7)
             self._tiles.append((tile, "symbol", val, tip))
         self._body_lay.addWidget(sym_host)
 
