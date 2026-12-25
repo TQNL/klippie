@@ -236,7 +236,7 @@ class _CardFaceWidget(QWidget):
                 CARD_RADIUS,
             )
 
-        content_right = self._right_tiles_left_edge() - 8
+        content_right = self._right_tiles_left_edge() - 10
         if self.item.is_image and self._pixmap is not None:
             pad = TILE_INSET
             max_h = TILE_H
@@ -263,10 +263,10 @@ class _CardFaceWidget(QWidget):
             fm = QFontMetrics(font)
             line_h = max(20, fm.lineSpacing())
             avail_w = max(20, content_right - 12)
-            lines = _wrap_three_lines_hard_clip(self.item.preview_text, fm, avail_w)
+            lines = _wrap_three_lines_elided(self.item.preview_text, fm, avail_w)
             y = 11
             p.save()
-            p.setClipRect(QRect(12, 9, avail_w, CARD_HEIGHT - 18))
+            p.setClipRect(QRect(12, 9, avail_w + 2, CARD_HEIGHT - 18))
             for line in lines[:3]:
                 p.drawText(
                     QRect(12, y, avail_w, line_h),
@@ -279,13 +279,42 @@ class _CardFaceWidget(QWidget):
         p.end()
 
 
-def _wrap_three_lines_hard_clip(text: str, fm: QFontMetrics, max_w: int) -> list[str]:
-    """Word/char wrap up to 3 lines, hard-clipping overflow on line 3 without ellipsis."""
+def _elide_with_dots(text: str, fm: QFontMetrics, max_w: int) -> str:
+    """Truncate text cleanly so `prefix + '...'` fits strictly within max_w."""
+    dots = "..."
+    s = text.rstrip()
+    if fm.horizontalAdvance(s + dots) <= max_w:
+        return s + dots
+    lo, hi = 0, len(s)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fm.horizontalAdvance(s[:mid].rstrip() + dots) <= max_w:
+            lo = mid
+        else:
+            hi = mid - 1
+    prefix = s[:lo].rstrip()
+    # Avoid awkward 1-2 character orphaned word fragments before '...'
+    last_sp = prefix.rfind(" ")
+    if last_sp > 0 and len(prefix) - last_sp - 1 <= 2:
+        prefix = prefix[:last_sp].rstrip()
+    return prefix + dots
+
+
+def _wrap_three_lines_elided(text: str, fm: QFontMetrics, max_w: int) -> list[str]:
+    """Word/char wrap up to 3 lines with clean '...' ellipsis whenever text overflows."""
     out: list[str] = []
-    for raw_line in text.split("\n"):
+    raw_lines = text.split("\n")
+    overflowed = False
+
+    for idx, raw_line in enumerate(raw_lines):
         if len(out) >= 3:
+            if any(ln.strip() for ln in raw_lines[idx:]):
+                overflowed = True
             break
-        if not raw_line:
+        if not raw_line.strip():
+            # Skip blank lines on slot 3 if real content follows so we don't render an orphan '...'
+            if len(out) == 2 and any(ln.strip() for ln in raw_lines[idx + 1 :]):
+                continue
             out.append("")
             continue
         rem = raw_line
@@ -295,7 +324,9 @@ def _wrap_three_lines_hard_clip(text: str, fm: QFontMetrics, max_w: int) -> list
                 rem = ""
                 break
             if len(out) == 2:
-                out.append(rem)
+                out.append(_elide_with_dots(rem, fm, max_w))
+                rem = ""
+                overflowed = False
                 break
             lo, hi = 1, len(rem)
             while lo < hi:
@@ -312,6 +343,12 @@ def _wrap_three_lines_hard_clip(text: str, fm: QFontMetrics, max_w: int) -> list
             else:
                 out.append(rem[:split])
                 rem = rem[split:]
+        if rem and len(out) >= 3:
+            overflowed = True
+            break
+
+    if overflowed and len(out) == 3 and not out[2].endswith("..."):
+        out[2] = _elide_with_dots(out[2], fm, max_w)
     return out
 
 
@@ -950,7 +987,7 @@ class ClipboardTab(QWidget):
             f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
             f"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}"
         )
-        self._container.setStyleSheet("background: transparent;")
+        self._container.setStyleSheet("#clipContainer { background: transparent; }")
         self.title_lbl.setStyleSheet(
             f"color: {palette.text}; font-size: 14.5px; font-weight: 600; background: transparent;"
         )
