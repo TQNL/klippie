@@ -21,17 +21,21 @@ install:
 	chmod +x bin/klippie
 	ln -sfn "$(CURDIR)/bin/klippie" "$(BINDIR)/klippie"
 	cp -f assets/klippie.svg "$(ICONDIR)/klippie.svg"
+	sed -e "s|/usr/local/bin/klippie|$(BINDIR)/klippie|g" \
+	    -e "s|/usr/local/share/icons/hicolor/scalable/apps/klippie.svg|$(ICONDIR)/klippie.svg|g" \
+	    assets/klippie.desktop > "$(APPSDIR)/klippie.desktop"
 	@echo "Installed Klippie to $(BINDIR)."
 
 install-system:
 	@$(MAKE) _install-system-impl PREFIX=/usr/local
 
 _install-system-impl:
-	@mkdir -p $(LIBDIR)/src/klippie $(LIBDIR)/bin $(LIBDIR)/assets $(ICONDIR)
+	@mkdir -p $(LIBDIR)/src/klippie $(LIBDIR)/bin $(LIBDIR)/assets $(APPSDIR) $(ICONDIR)
 	rsync -a --delete --exclude='__pycache__' --exclude='*.pyc' src/klippie/ "$(LIBDIR)/src/klippie/"
 	install -m 0755 bin/klippie "$(LIBDIR)/bin/klippie"
 	install -m 0644 assets/klippie.svg "$(LIBDIR)/assets/klippie.svg"
 	install -m 0644 assets/klippie.svg "$(ICONDIR)/klippie.svg"
+	install -m 0644 assets/klippie.desktop "$(APPSDIR)/klippie.desktop"
 	ln -sfn "$(LIBDIR)/bin/klippie" "$(BINDIR)/klippie"
 	python3 -m compileall -q -f "$(LIBDIR)/src/klippie"
 	@echo "Installed Klippie system-wide to $(LIBDIR) and $(BINDIR)."

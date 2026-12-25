@@ -6,7 +6,7 @@ A lightweight, **100% offline clipboard & input panel (`Win + V` / `Win + .`)** 
 
 Klippie was built alongside [Snippie](https://github.com/TQNL/snippie) after moving from Windows 11 to KDE Plasma 6 Wayland (Kubuntu 26.04 LTS). KDE's built-in Klipper is capable for clipboard storage, but bolting instant click-to-paste UX onto Klipper required fragile glue around async image loading, SQLite diffs, and non-paste buttons (trash/star/clear).
 
-Klippie (`v1.3.1`) replaces that split with a fast, self-contained PyQt6 panel built directly on KWin's native Wayland protocols (`ext-data-control-v1` + per-window `LayerShellQt`):
+Klippie (`v1.3.2`) replaces that split with a fast, self-contained PyQt6 panel built directly on KWin's native Wayland protocols (`ext-data-control-v1` + per-window `LayerShellQt`):
 
 - **Zero Klipper glue or races:** Auto-reconnecting pure-Python `ext-data-control-v1` watcher & multi-MIME server (`text/html`, `text/plain`, `image/png`) with burst duplicate debouncing, stale Wayland offer/source cleanup, atomic blob/thumbnail writes, orphan sweeping, and zero `wl-copy` focus-grab popups.
 - **100% offline, Clipboard-first:** Persistent balanced 5-tab top bar (**Clipboard**, **Home/Recent**, **Emoji** with live search & 6-swatch Fitzpatrick skin tones, **Kaomoji** with auto-shrinking wide pills, and **Symbols**) always visible across all views with a contextual category strip below it on Emoji/Kaomoji/Symbols, plus on-demand **`Ctrl + F`** clipboard filtering (text, HTML, and image dimensions) — zero network calls.

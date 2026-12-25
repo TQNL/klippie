@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=Klippie
+GenericName=Clipboard & Emoji Panel
+Comment=Offline Windows 11-style Clipboard & Input Panel (Win+V / Win+.) for KDE Plasma Wayland
+Exec=/usr/local/bin/klippie --clipboard
+Icon=/usr/local/share/icons/hicolor/scalable/apps/klippie.svg
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+Actions=Clipboard;Emoji;Kaomoji;Symbols;ClearHistory;
+
+[Desktop Action Clipboard]
+Name=Clipboard History (Win+V)
+Exec=/usr/local/bin/klippie --clipboard
+
+[Desktop Action Emoji]
+Name=Emoji & More (Win+.)
+Exec=/usr/local/bin/klippie --emoji
+
+[Desktop Action Kaomoji]
+Name=Kaomoji Picker
+Exec=/usr/local/bin/klippie --tab kaomoji
+
+[Desktop Action Symbols]
+Name=Symbols Picker
+Exec=/usr/local/bin/klippie --tab symbols
+
+[Desktop Action ClearHistory]
+Name=Clear Unpinned History
+Exec=/usr/local/bin/klippie --clear
