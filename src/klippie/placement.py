@@ -71,23 +71,27 @@ class _LayerShellBridge:
             lib._ZN12LayerShellQt6Window17setActivateOnShowEb.argtypes = [ctypes.c_void_p, ctypes.c_bool]
             lib._ZN12LayerShellQt6Window17setActivateOnShowEb.restype = None
 
+            lib._ZN12LayerShellQt6Window19setCloseOnDismissedEb.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+            lib._ZN12LayerShellQt6Window19setCloseOnDismissedEb.restype = None
+
             self._lib = lib
         except Exception:
             self._lib = None
 
     def use_layer_shell(self) -> bool:
+        """Enable per-window LayerShellQt mode without polluting QToolTip/popup shell integration."""
         if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "xcb", "minimal"):
             return False
         if not os.environ.get("WAYLAND_DISPLAY"):
             return False
         if self._lib is None:
             return False
-        try:
-            self._lib._ZN12LayerShellQt5Shell13useLayerShellEv()
-            self.enabled = True
-            return True
-        except Exception:
-            return False
+        # Do NOT call LayerShellQt::Shell::useLayerShell() globally: setting
+        # QT_WAYLAND_SHELL_INTEGRATION=layer-shell forces Qt tooltips (qtooltip_labelWindow)
+        # onto layer-shell instead of xdg_popup, breaking attachPopup and dropping panel focus.
+        # LayerShellQt::Window::get(QWindow*) attaches layer-shell strictly to our panel window.
+        self.enabled = True
+        return True
 
     def configure(self, widget: QWidget, x: int, y: int) -> bool:
         if not self.enabled or self._lib is None:
@@ -109,6 +113,7 @@ class _LayerShellBridge:
                 lwin, KB_ON_DEMAND
             )
             self._lib._ZN12LayerShellQt6Window17setActivateOnShowEb(lwin, True)
+            self._lib._ZN12LayerShellQt6Window19setCloseOnDismissedEb(lwin, False)
             margins = _QMargins(int(x), int(y), 0, 0)
             self._lib._ZN12LayerShellQt6Window10setMarginsERK8QMargins(lwin, ctypes.byref(margins))
             return True
