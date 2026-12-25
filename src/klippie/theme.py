@@ -18,6 +18,7 @@ class ThemePalette:
     card_bg: str
     card_hover: str
     card_pressed: str
+    card_focus_bg: str
     card_border: str
     button_bg: str
     button_hover: str
@@ -28,6 +29,8 @@ class ThemePalette:
     focus_ring: str
     accent: str
     accent_hover: str
+    tab_active_wash: tuple[int, int, int, int]
+    badge_fg: str
     text: str
     text_muted: str
     pin_filled: str
@@ -39,7 +42,7 @@ class ThemePalette:
     shadow_alpha: int
 
 
-# Snippie-matched Light & Dark palettes (auto-following KDE Plasma kdeglobals)
+# Snippie-matched Light & Dark palettes with strictly one unified blue accent per mode
 LIGHT_PALETTE = ThemePalette(
     is_dark=False,
     window_bg="#F3F3F3",
@@ -48,6 +51,7 @@ LIGHT_PALETTE = ThemePalette(
     card_bg="#FFFFFF",
     card_hover="#F5F5F5",
     card_pressed="#ECECEC",
+    card_focus_bg="#F2F8FE",
     card_border="#DFDFDF",
     button_bg="#FFFFFF",
     button_hover="#F0F0F0",
@@ -55,12 +59,14 @@ LIGHT_PALETTE = ThemePalette(
     button_border="#D4D4D4",
     input_bg="#FFFFFF",
     input_border="#D0D0D0",
-    focus_ring="#3DAEE9",
-    accent="#3DAEE9",
-    accent_hover="#249CE0",
+    focus_ring="#0067C0",
+    accent="#0067C0",
+    accent_hover="#1975C5",
+    tab_active_wash=(0, 103, 192, 18),
+    badge_fg="#FFFFFF",
     text="#1A1A1A",
     text_muted="#5C5C5C",
-    pin_filled="#3DAEE9",
+    pin_filled="#0067C0",
     scrollbar="#A8A8A8",
     scrollbar_hover="#808080",
     thumb_backing="#E0E0E0",
@@ -77,6 +83,7 @@ DARK_PALETTE = ThemePalette(
     card_bg="#242424",
     card_hover="#2B2B2B",
     card_pressed="#333333",
+    card_focus_bg="#212D38",
     card_border="#343434",
     button_bg="#262626",
     button_hover="#303030",
@@ -87,6 +94,8 @@ DARK_PALETTE = ThemePalette(
     focus_ring="#60CDFF",
     accent="#60CDFF",
     accent_hover="#7AD6FF",
+    tab_active_wash=(96, 205, 255, 24),
+    badge_fg="#0E141A",
     text="#F3F3F3",
     text_muted="#A6A6A6",
     pin_filled="#60CDFF",

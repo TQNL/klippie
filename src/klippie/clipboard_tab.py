@@ -175,7 +175,14 @@ class _CardFaceWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         pal = self._palette
 
-        bg = pal.card_pressed if self._pressed else (pal.card_hover if self._hovered else pal.card_bg)
+        if self._pressed:
+            bg = pal.card_pressed
+        elif self._focused:
+            bg = pal.card_focus_bg
+        elif self._hovered:
+            bg = pal.card_hover
+        else:
+            bg = pal.card_bg
         p.setBrush(QColor(bg))
         if self._focused:
             p.setPen(QPen(QColor(pal.focus_ring), 2.0))

@@ -307,5 +307,33 @@ def _cached_icon(name: str, color: str, size: int, dpr: float) -> QIcon:
     return QIcon(px)
 
 
+@lru_cache(maxsize=32)
+def _cached_badge_pixmap(bg: str, fg: str, size: int, dpr: float) -> QPixmap:
+    """Filled 18x18 (3px radius) Klippie clipboard badge with crisp inner glyph."""
+    px, p = _make_pixmap(size, dpr)
+    s = float(size)
+    # Filled 3px-radius badge background in unified accent blue
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(bg))
+    p.drawRoundedRect(QRectF(0.0, 0.0, s, s), 3.0, 3.0)
+
+    # Crisp inner clipboard outline + top clip + two history bars in fg
+    fg_col = QColor(fg)
+    p.setPen(_pen(fg, 1.3))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(s * 0.24, s * 0.28, s * 0.52, s * 0.54), 1.2, 1.2)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(fg_col)
+    p.drawRoundedRect(QRectF(s * 0.37, s * 0.17, s * 0.26, s * 0.16), 1.0, 1.0)
+    p.drawRect(QRectF(s * 0.36, s * 0.47, s * 0.28, s * 0.085))
+    p.drawRect(QRectF(s * 0.36, s * 0.62, s * 0.20, s * 0.085))
+    p.end()
+    return px
+
+
 def make_icon(name: str, color: str, size: int = 18) -> QIcon:
     return _cached_icon(name, color, size, _render_dpr())
+
+
+def make_badge_pixmap(bg: str, fg: str, size: int = 18) -> QPixmap:
+    return _cached_badge_pixmap(bg, fg, size, _render_dpr())

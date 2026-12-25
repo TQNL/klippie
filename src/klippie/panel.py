@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 from .catalogs import EMOJI_CATEGORIES, KAOMOJI_CATEGORIES, SYMBOL_CATEGORIES
 from .clipboard_tab import ClipboardTab, evict_thumb_cache
 from .config import load_config, save_config
-from .icons import make_icon
+from .icons import make_badge_pixmap, make_icon
 from .picker_tabs import EmojiTab, HomeTab, KaomojiTab, SymbolsTab
 from .placement import LAYER_SHELL, _clamp_point, compute_spawn_position
 from .store import ClipboardStore
@@ -72,11 +72,15 @@ class _TabButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         pal = self._palette
-        if self._hovered:
-            bg = QColor(255, 255, 255, 16) if pal.is_dark else QColor(17, 24, 39, 10)
+        if self._active:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(*pal.tab_active_wash))
+            p.drawRoundedRect(QRectF(2, 3, self.width() - 4, self.height() - 3), 2.0, 2.0)
+        elif self._hovered:
+            bg = QColor(255, 255, 255, 16) if pal.is_dark else QColor(0, 0, 0, 10)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)
-            p.drawRoundedRect(QRectF(2, 3, self.width() - 4, self.height() - 6), 2.0, 2.0)
+            p.drawRoundedRect(QRectF(2, 3, self.width() - 4, self.height() - 3), 2.0, 2.0)
         p.end()
         super().paintEvent(event)
         if self._active:
@@ -84,7 +88,7 @@ class _TabButton(QPushButton):
             p2.setPen(Qt.PenStyle.NoPen)
             p2.setBrush(QColor(pal.accent))
             bar_w = min(28.0, max(18.0, self.width() * 0.42))
-            bar_h = 2.0
+            bar_h = 2.5
             px = (self.width() - bar_w) / 2.0
             py = self.height() - bar_h
             p2.drawRect(QRectF(px, py, bar_w, bar_h))
@@ -105,7 +109,7 @@ class _HorizScrollArea(QScrollArea):
 
 
 class KlippiePanel(QWidget):
-    """Exact 360x400 Windows 11 26H2 Clipboard & Input Panel (offline: Home, Emoji, Kaomoji, Symbols, Clipboard)."""
+    """Crisp 420x480 offline Clipboard & Input Panel (Clipboard, Home, Emoji, Kaomoji, Symbols)."""
 
     pasteClipRequested = pyqtSignal(int, bool)  # (item_id, plain_only)
     insertTextRequested = pyqtSignal(str, str, str)  # (kind, value, label)
@@ -160,7 +164,7 @@ class KlippiePanel(QWidget):
         hl.setSpacing(7)
 
         self._brand_ico = QLabel(self._header)
-        self._brand_ico.setFixedSize(16, 16)
+        self._brand_ico.setFixedSize(18, 18)
         hl.addWidget(self._brand_ico)
 
         self._header_title = QLabel("Klippie")
@@ -385,13 +389,32 @@ class KlippiePanel(QWidget):
             btn.set_active(is_active)
             iname = btn.property("icon_name")
             ico_size = 20 if iname == "tab_kaomoji" else 18
-            color = pal.text if is_active else pal.text_muted
+            color = pal.accent if is_active else pal.text_muted
             btn.setIcon(make_icon(iname, color, ico_size))
             btn.setIconSize(QSize(ico_size, ico_size))
 
+    def _sync_subnav_icons(self, btn_map: dict[str, _TabButton], active_cid: str | None = None) -> None:
+        pal = self._palette
+        for cid, btn in btn_map.items():
+            if active_cid is not None:
+                btn.set_active(cid == active_cid)
+            is_active = btn._active
+            iname = btn.property("icon_name")
+            if iname:
+                ico_size = 17 if btn_map is self._emoji_cat_btns else 16
+                btn.setIcon(make_icon(iname, pal.accent if is_active else pal.text_muted, ico_size))
+                btn.setIconSize(QSize(ico_size, ico_size))
+            else:
+                color = pal.accent if is_active else pal.text
+                weight = "600" if is_active else "400"
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; border: none; color: {color};"
+                    f" font-size: 12.5px; font-weight: {weight}; padding: 0px 6px; }}"
+                )
+
     def _apply_theme(self) -> None:
         pal = self._palette
-        self._brand_ico.setPixmap(make_icon("klippie_mark", pal.accent, 16).pixmap(16, 16))
+        self._brand_ico.setPixmap(make_badge_pixmap(pal.accent, pal.badge_fg, 18))
         self._header_title.setStyleSheet(
             f"color: {pal.text}; font-size: 13px; font-weight: 600; background: transparent;"
         )
@@ -403,8 +426,8 @@ class KlippiePanel(QWidget):
         )
         self._nav_divider.setStyleSheet(f"background: {pal.divider};")
 
-        hover_bg = "rgba(255,255,255,18)" if pal.is_dark else "rgba(17,24,39,10)"
-        press_bg = "rgba(255,255,255,28)" if pal.is_dark else "rgba(17,24,39,18)"
+        hover_bg = "rgba(255,255,255,18)" if pal.is_dark else "rgba(0,0,0,10)"
+        press_bg = "rgba(255,255,255,28)" if pal.is_dark else "rgba(0,0,0,18)"
         self._close_btn.setIcon(make_icon("close", pal.text_muted, 12))
         self._close_btn.setIconSize(QSize(12, 12))
         self._close_btn.setStyleSheet(
@@ -419,14 +442,12 @@ class KlippiePanel(QWidget):
 
         for b in (self._emoji_back, self._kaomoji_back, self._symbols_back):
             b.set_palette(pal)
-            b.setIcon(make_icon("back", pal.text, 16))
+            b.setIcon(make_icon("back", pal.text_muted, 16))
             b.setIconSize(QSize(16, 16))
 
         for _cid, btn in self._emoji_cat_btns.items():
             btn.set_palette(pal)
-            iname = btn.property("icon_name")
-            btn.setIcon(make_icon(iname, pal.text, 17))
-            btn.setIconSize(QSize(17, 17))
+        self._sync_subnav_icons(self._emoji_cat_btns)
 
         for bar, btn_map in (
             (self._kaomoji_nav, self._kaomoji_cat_btns),
@@ -434,15 +455,7 @@ class KlippiePanel(QWidget):
         ):
             for _cid, btn in btn_map.items():
                 btn.set_palette(pal)
-                iname = btn.property("icon_name")
-                if iname:
-                    btn.setIcon(make_icon(iname, pal.text, 16))
-                    btn.setIconSize(QSize(16, 16))
-                else:
-                    btn.setStyleSheet(
-                        f"QPushButton {{ background: transparent; border: none; color: {pal.text};"
-                        f" font-size: 12.5px; padding: 0px 6px; }}"
-                    )
+            self._sync_subnav_icons(btn_map)
             for child in bar.findChildren(QPushButton):
                 side = child.property("scroll_chevron")
                 if side:
@@ -505,19 +518,16 @@ class KlippiePanel(QWidget):
             self.setFocus()
 
     def _select_emoji_cat(self, cid: str) -> None:
-        for k, btn in self._emoji_cat_btns.items():
-            btn.set_active(k == cid)
+        self._sync_subnav_icons(self._emoji_cat_btns, cid)
         self.emoji_tab.set_category(cid)
         self.emoji_tab.search_bar.edit.setFocus()
 
     def _select_kaomoji_cat(self, cid: str) -> None:
-        for k, btn in self._kaomoji_cat_btns.items():
-            btn.set_active(k == cid)
+        self._sync_subnav_icons(self._kaomoji_cat_btns, cid)
         self.kaomoji_tab.scroll_to_category(cid)
 
     def _select_symbol_cat(self, cid: str) -> None:
-        for k, btn in self._symbols_cat_btns.items():
-            btn.set_active(k == cid)
+        self._sync_subnav_icons(self._symbols_cat_btns, cid)
         self.symbols_tab.scroll_to_category(cid)
 
     def _on_skin_tone_changed(self, tone: int) -> None:
