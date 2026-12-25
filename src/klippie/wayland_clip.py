@@ -164,7 +164,8 @@ class WaylandClipboardClient:
         self._send_lock = threading.Lock()
         self._burst_lock = threading.Lock()
         self._last_capture: tuple[str, float] = ("", 0.0)
-        self._next_id = 10
+        self._next_id = 7
+        self._free_ids: list[int] = []
         self._device_id = 0
         self._manager_id = 0
         self._sources: dict[int, dict[str, bytes]] = {}
@@ -201,6 +202,9 @@ class WaylandClipboardClient:
                 pass
 
     def _alloc_id(self) -> int:
+        # Caller MUST hold self._send_lock; libwayland-server requires strictly contiguous new_id allocation
+        if self._free_ids:
+            return self._free_ids.pop()
         oid = self._next_id
         self._next_id += 1
         return oid
@@ -240,8 +244,8 @@ class WaylandClipboardClient:
 
         if self._active and self._manager_id and self._device_id:
             with self._send_lock:
-                # Cap live sources at 2 so stale uncancelled sources never accumulate RAM
-                while len(self._sources) >= 2:
+                # Safety cap (KWin normally cancels superseded sources automatically via source.cancelled)
+                while len(self._sources) >= 8:
                     old_id = min(self._sources)
                     self._sources.pop(old_id, None)
                     try:
@@ -470,7 +474,8 @@ class WaylandClipboardClient:
             self._sock = sock
             self._manager_id = mgr_id
             self._device_id = dev_id
-            self._next_id = 10
+            self._next_id = 7
+            self._free_ids.clear()
             self._sources.clear()
         self._active = True
         self._ready.set()
@@ -508,17 +513,28 @@ class WaylandClipboardClient:
                     p = buf[off + 8 : off + sz]
                     off += sz
 
-                    if oid == dev_id:
+                    if oid == 1:  # wl_display events
+                        if op == 0 and len(p) >= 12:  # wl_display::error(obj_id, code, message)
+                            err_oid, err_code, slen = struct.unpack_from("<III", p, 0)
+                            err_msg = p[12 : 12 + max(0, slen - 1)].decode("utf-8", "replace") if 12 + slen <= len(p) else ""
+                            print(
+                                f"[klippie] Wayland protocol error on obj={err_oid} code={err_code}: {err_msg}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        elif op == 1 and len(p) >= 4:  # wl_display::delete_id(id)
+                            del_id = struct.unpack_from("<I", p, 0)[0]
+                            if del_id >= 7:
+                                with self._send_lock:
+                                    if del_id not in self._sources and del_id not in self._free_ids:
+                                        self._free_ids.append(del_id)
+                    elif oid == dev_id:
                         if op == 0 and len(p) >= 4:  # data_offer(new_id)
                             offer_id = struct.unpack_from("<I", p, 0)[0]
                             offers[offer_id] = []
                         elif op == 1 and len(p) >= 4:  # selection(offer_id)
                             offer_id = struct.unpack_from("<I", p, 0)[0]
                             mimes = offers.pop(offer_id, None) if offer_id != 0 else None
-                            # Destroy any stale unconsumed offers so Wayland server IDs never leak
-                            for stale_id in list(offers):
-                                offers.pop(stale_id, None)
-                                self._destroy_offer(stale_id)
                             if offer_id != 0 and mimes is not None:
                                 is_initial = time.monotonic() < startup_deadline
                                 threading.Thread(
@@ -527,6 +543,8 @@ class WaylandClipboardClient:
                                     daemon=True,
                                     name="klippie-wl-read",
                                 ).start()
+                            elif offer_id != 0:
+                                self._destroy_offer(offer_id)
                         elif op == 3 and len(p) >= 4:  # primary_selection(offer_id)
                             prim_id = struct.unpack_from("<I", p, 0)[0]
                             if prim_id != 0:
@@ -549,8 +567,13 @@ class WaylandClipboardClient:
                                 data = self._sources.get(oid, {}).get(mime, b"")
                                 _write_fd_async(send_fd, data)
                         elif op == 1:  # source.cancelled()
-                            self._sources.pop(oid, None)
-                            self._send(_wl_msg(oid, 1))
+                            with self._send_lock:
+                                popped = self._sources.pop(oid, None)
+                                if popped is not None and self._sock is not None:
+                                    try:
+                                        self._sock.sendall(_wl_msg(oid, 1))  # source.destroy()
+                                    except OSError:
+                                        pass
                 buf = buf[off:]
         finally:
             self._active = False
