@@ -20,6 +20,32 @@ from .config import blobs_dir, db_path, load_config, thumbs_dir
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _STYLE_SCRIPT_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+
+
+def extract_action_target(text: str | None) -> tuple[str, str] | None:
+    """Return ('url', url) or ('path', abs_path) if text contains an openable URL or existing local path."""
+    if not text:
+        return None
+    s = text.strip()
+    if not s:
+        return None
+    m = _URL_RE.search(s)
+    if m:
+        url = m.group(0).rstrip(".,;:!?)]}>\"'")
+        if url:
+            return ("url", url)
+    # Single-line local path (e.g. /home/... or ~/...)
+    if "\n" not in s and len(s) < 512:
+        cand = s.strip("\"'")
+        if cand.startswith(("~/", "/")):
+            try:
+                p = Path(cand).expanduser()
+                if p.exists():
+                    return ("path", str(p))
+            except OSError:
+                pass
+    return None
 
 
 @dataclass(slots=True)
@@ -345,6 +371,30 @@ class ClipboardStore:
         with self._lock:
             row = self._con.execute("SELECT COUNT(*) FROM items WHERE pinned = 0").fetchone()
             return int(row[0]) if row else 0
+
+    def update_text(self, item_id: int, new_text: str) -> ClipItem | None:
+        """Update an existing text/HTML item in place (preserving pin state and ordering)."""
+        if not new_text or not new_text.strip():
+            return None
+        preview = make_preview_text(new_text)
+        raw_size = len(new_text.encode("utf-8"))
+        with self._lock:
+            row = self._con.execute("SELECT kind FROM items WHERE id = ?", (item_id,)).fetchone()
+            if not row or row["kind"] == "image":
+                return None
+            self._con.execute(
+                """
+                UPDATE items
+                SET kind = 'text', preview_text = ?, plain_text = ?, html_text = NULL,
+                    mime_type = 'text/plain', byte_size = ?
+                WHERE id = ?
+                """,
+                (preview, new_text, raw_size, item_id),
+            )
+            self._con.commit()
+            self._bump_history_gen()
+            updated = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return self._row_to_item(updated) if updated else None
 
     def toggle_pin(self, item_id: int) -> bool | None:
         with self._lock:

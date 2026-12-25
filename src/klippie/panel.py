@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QColor, QKeyEvent, QMouseEvent, QPainter, QPen, QWheelEvent
+from datetime import datetime
+from pathlib import Path
+import shutil
+import subprocess
+
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QColor, QDesktopServices, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -299,6 +305,10 @@ class KlippiePanel(QWidget):
         self.clipboard_tab.pinToggled.connect(self._on_pin_toggled)
         self.clipboard_tab.deleteRequested.connect(self._on_delete_item)
         self.clipboard_tab.clearAllRequested.connect(self._on_clear_all)
+        self.clipboard_tab.editSaved.connect(self._on_edit_saved)
+        self.clipboard_tab.openTargetRequested.connect(self._on_open_target)
+        self.clipboard_tab.saveImageRequested.connect(self._on_save_image)
+        self.clipboard_tab.saveQrRequested.connect(self._on_save_qr)
 
         self._tab_widgets = {
             "home": self.home_tab,
@@ -508,6 +518,7 @@ class KlippiePanel(QWidget):
             self._select_symbol_cat("recent")
 
         if tab_id == "clipboard":
+            self.clipboard_tab.close_overlay()
             self.clipboard_tab.set_filter_visible(False)
             self.clipboard_tab.sync_from_store(self._store, reset_focus=True)
             self.setFocus()
@@ -570,6 +581,78 @@ class KlippiePanel(QWidget):
         if self._store.clear_unpinned() > 0:
             evict_thumb_cache(None)
             self.reload_clipboard(reset_focus=True)
+
+    def _on_edit_saved(self, item_id: int, new_text: str) -> None:
+        if self._store.update_text(item_id, new_text) is not None:
+            self.reload_clipboard(reset_focus=False)
+        self.setFocus()
+
+    def _on_open_target(self, target: str) -> None:
+        self.dismiss()
+        if not target:
+            return
+        if shutil.which("systemd-run") and shutil.which("xdg-open"):
+            try:
+                subprocess.Popen(
+                    ["systemd-run", "--user", "--no-block", "--", "xdg-open", target],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except OSError:
+                pass
+        url = QUrl.fromLocalFile(target) if target.startswith("/") else QUrl(target)
+        QDesktopServices.openUrl(url)
+
+    def _on_save_image(self, item_id: int) -> None:
+        item = self._store.get_item(item_id)
+        if item is None or not item.is_image or not item.blob_path:
+            return
+        src = Path(item.blob_path)
+        if not src.is_file():
+            return
+        ext = src.suffix or ".png"
+        pictures = Path.home() / "Pictures"
+        base_dir = pictures if pictures.is_dir() else Path.home()
+        default_name = str(base_dir / f"klippie-{datetime.now().strftime('%Y%m%d-%H%M%S')}{ext}")
+        self.dismiss()
+        QTimer.singleShot(30, lambda: self._run_save_bytes_dialog(src, default_name))
+
+    def _run_save_bytes_dialog(self, src: Path, default_name: str) -> None:
+        dest, _ = QFileDialog.getSaveFileName(
+            None,
+            "Save Clipboard Image",
+            default_name,
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*)",
+        )
+        if dest:
+            try:
+                out = Path(dest)
+                tmp = out.with_suffix(out.suffix + ".tmp")
+                tmp.write_bytes(src.read_bytes())
+                tmp.replace(out)
+            except OSError:
+                pass
+
+    def _on_save_qr(self, pixmap: QPixmap) -> None:
+        if pixmap is None or pixmap.isNull():
+            return
+        pictures = Path.home() / "Pictures"
+        base_dir = pictures if pictures.is_dir() else Path.home()
+        default_name = str(base_dir / f"klippie-qr-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png")
+        self.dismiss()
+        QTimer.singleShot(30, lambda px=pixmap, dn=default_name: self._run_save_pixmap_dialog(px, dn))
+
+    def _run_save_pixmap_dialog(self, pixmap: QPixmap, default_name: str) -> None:
+        dest, _ = QFileDialog.getSaveFileName(
+            None,
+            "Save QR Code",
+            default_name,
+            "PNG Image (*.png);;All Files (*)",
+        )
+        if dest:
+            pixmap.save(dest, "PNG")
 
     # --- Positioning, Show, Re-show, Smooth Wayland Drag & Auto-Dismiss ---
 
@@ -635,6 +718,7 @@ class KlippiePanel(QWidget):
         self._arm_timer.stop()
         self._dismiss_armed = False
         self._drag_press_local = None
+        self.clipboard_tab.close_overlay()
         self.clipboard_tab.close_open_drawer()
         if self.isVisible():
             self.hide()
@@ -718,6 +802,10 @@ class KlippiePanel(QWidget):
 
         if key == Qt.Key.Key_Escape:
             if self._active_tab == "clipboard":
+                if self.clipboard_tab.close_overlay():
+                    self.setFocus()
+                    event.accept()
+                    return
                 if self.clipboard_tab.close_open_drawer():
                     event.accept()
                     return
@@ -731,6 +819,9 @@ class KlippiePanel(QWidget):
             return
 
         if self._active_tab == "clipboard":
+            if self.clipboard_tab.is_overlay_open:
+                super().keyPressEvent(event)
+                return
             if key == Qt.Key.Key_F and (mods & Qt.KeyboardModifier.ControlModifier):
                 self.clipboard_tab.set_filter_visible(not self.clipboard_tab.is_filter_visible)
                 event.accept()

@@ -1,4 +1,4 @@
-"""Windows 11 Clipboard tab with generation caching, QPixmap thumb cache, inline slide-out drawer, and Ctrl+F filter."""
+"""Clipboard tab with golden-ratio embedded action tiles, vertical dots drawer, inline QR & editor, and Ctrl+F filter."""
 
 from __future__ import annotations
 
@@ -29,19 +29,33 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .icons import make_icon
-from .store import ClipItem, ClipboardStore
+from .qrcode_util import make_qr_pixmap
+from .store import ClipItem, ClipboardStore, extract_action_target
 from .theme import ThemePalette
 
 CARD_HEIGHT = 82
-DRAWER_TILE_W = 64
-DRAWER_GAP = 6
+CARD_RADIUS = 10.0
+
+# Concentric golden-ratio right-side tiles embedded inside the card (70 / 43 = 1.628 ≈ φ)
+TILE_INSET = 6
+TILE_H = CARD_HEIGHT - 2 * TILE_INSET  # 70 px
+TILE_W = 43
+DOTS_W = 22
+TILE_GAP = 5
+TILE_RADIUS = 5.0
+
+DRAWER_TILE_W = 58
+DRAWER_GAP = 5
 
 _THUMB_CACHE: dict[str, QPixmap] = {}
 
@@ -69,8 +83,16 @@ def evict_thumb_cache(path_str: str | None = None) -> None:
         _THUMB_CACHE.pop(path_str, None)
 
 
+def _repolish(w: QWidget) -> None:
+    st = w.style()
+    if st is not None:
+        st.unpolish(w)
+        st.polish(w)
+    w.update()
+
+
 class _CardFaceWidget(QWidget):
-    """Paints the fixed-height 76px Win11 clipboard card body (3-line hard-clipped text or aspect-fit thumb)."""
+    """Paints the 82px rounded clipboard card with embedded golden-ratio Trash (red), Pin (blue), and vertical ⋮ (grey) tiles."""
 
     clicked = pyqtSignal()
 
@@ -91,18 +113,27 @@ class _CardFaceWidget(QWidget):
             fmt = (item.mime_type.split("/")[-1] or "PNG").upper()
             self.setToolTip(f"{item.width} × {item.height} {fmt} · {item.human_size()}")
         elif item.is_html:
-            self.setToolTip("Formatted text · Click to paste, or ··· → Paste as Text")
+            self.setToolTip("Formatted text · Click to paste, or ⋮ → Plain")
 
-        self.more_btn = QPushButton(self)
-        self.more_btn.setFixedSize(28, 28)
-        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.more_btn.setToolTip("More options")
-        self.more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.trash_btn = QPushButton(self)
+        self.trash_btn.setProperty("actionTile", "trash")
+        self.trash_btn.setFixedSize(TILE_W, TILE_H)
+        self.trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.trash_btn.setToolTip("Delete (Del)")
+        self.trash_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.pin_btn = QPushButton(self)
-        self.pin_btn.setFixedSize(28, 28)
+        self.pin_btn.setProperty("actionTile", "pin")
+        self.pin_btn.setFixedSize(TILE_W, TILE_H)
         self.pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pin_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.more_btn = QPushButton(self)
+        self.more_btn.setProperty("actionTile", "dots")
+        self.more_btn.setFixedSize(DOTS_W, TILE_H)
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.setToolTip("More actions (→)")
+        self.more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.apply_theme(palette)
 
@@ -113,32 +144,40 @@ class _CardFaceWidget(QWidget):
 
     def set_pinned(self, pinned: bool) -> None:
         self.item.pinned = pinned
-        self._refresh_pin_icon()
+        self._refresh_pin_state()
 
-    def _refresh_pin_icon(self) -> None:
+    def _refresh_pin_state(self) -> None:
         pal = self._palette
+        self.pin_btn.setProperty("pinned", bool(self.item.pinned))
         if self.item.pinned:
-            self.pin_btn.setIcon(make_icon("pin_filled", pal.pin_filled, 15))
-            self.pin_btn.setToolTip("Unpin item")
+            self.pin_btn.setIcon(make_icon("pin_filled", pal.pin_tile_fg, 17))
+            self.pin_btn.setToolTip("Unpin item (Ctrl+P)")
         else:
-            self.pin_btn.setIcon(make_icon("pin_outline", pal.text_muted, 15))
-            self.pin_btn.setToolTip("Pin item")
-        self.pin_btn.setIconSize(QSize(15, 15))
+            self.pin_btn.setIcon(make_icon("pin_outline", pal.pin_tile_fg, 17))
+            self.pin_btn.setToolTip("Pin item (Ctrl+P)")
+        self.pin_btn.setIconSize(QSize(17, 17))
+        _repolish(self.pin_btn)
 
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
-        self.more_btn.setProperty("cardBtn", True)
-        self.pin_btn.setProperty("cardBtn", True)
-        self.more_btn.setIcon(make_icon("more", palette.text_muted, 15))
-        self.more_btn.setIconSize(QSize(15, 15))
-        self._refresh_pin_icon()
+        self.trash_btn.setIcon(make_icon("trash", palette.trash_tile_fg, 17))
+        self.trash_btn.setIconSize(QSize(17, 17))
+        self.more_btn.setIcon(make_icon("more_vert", palette.dots_tile_fg, 16))
+        self.more_btn.setIconSize(QSize(16, 16))
+        self._refresh_pin_state()
         self.update()
+
+    def _right_tiles_left_edge(self) -> int:
+        return self.width() - TILE_INSET - DOTS_W - TILE_GAP - TILE_W - TILE_GAP - TILE_W
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        rx = self.width() - 34
-        self.more_btn.move(rx, 8)
-        self.pin_btn.move(rx, CARD_HEIGHT - 36)
+        x_dots = self.width() - TILE_INSET - DOTS_W
+        x_pin = x_dots - TILE_GAP - TILE_W
+        x_trash = x_pin - TILE_GAP - TILE_W
+        self.trash_btn.move(x_trash, TILE_INSET)
+        self.pin_btn.move(x_pin, TILE_INSET)
+        self.more_btn.move(x_dots, TILE_INSET)
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -177,8 +216,6 @@ class _CardFaceWidget(QWidget):
 
         if self._pressed:
             bg = pal.card_pressed
-        elif self._focused:
-            bg = pal.card_focus_bg
         elif self._hovered:
             bg = pal.card_hover
         else:
@@ -186,16 +223,24 @@ class _CardFaceWidget(QWidget):
         p.setBrush(QColor(bg))
         if self._focused:
             p.setPen(QPen(QColor(pal.focus_ring), 2.0))
-            p.drawRoundedRect(QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 2.0, 2.0)
+            p.drawRoundedRect(
+                QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0),
+                CARD_RADIUS,
+                CARD_RADIUS,
+            )
         else:
             p.setPen(QPen(QColor(pal.card_border), 1.0))
-            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 2.0, 2.0)
+            p.drawRoundedRect(
+                QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0),
+                CARD_RADIUS,
+                CARD_RADIUS,
+            )
 
-        content_right = self.width() - 40
+        content_right = self._right_tiles_left_edge() - 8
         if self.item.is_image and self._pixmap is not None:
-            pad = 5
-            max_h = CARD_HEIGHT - 2 * pad
-            max_w = max(24, content_right - pad - 4)
+            pad = TILE_INSET
+            max_h = TILE_H
+            max_w = max(24, content_right - pad)
             pw, ph = self._pixmap.width(), self._pixmap.height()
             if pw > 0 and ph > 0:
                 scale = min(max_h / ph, max_w / pw)
@@ -204,7 +249,7 @@ class _CardFaceWidget(QWidget):
                 dy = (CARD_HEIGHT - dh) // 2
                 target = QRectF(pad, dy, dw, dh)
                 clip = QPainterPath()
-                clip.addRoundedRect(target, 2.0, 2.0)
+                clip.addRoundedRect(target, TILE_RADIUS, TILE_RADIUS)
                 p.save()
                 p.setClipPath(clip)
                 p.fillRect(target, QColor(pal.thumb_backing))
@@ -217,7 +262,7 @@ class _CardFaceWidget(QWidget):
             p.setPen(QColor(pal.text))
             fm = QFontMetrics(font)
             line_h = max(20, fm.lineSpacing())
-            avail_w = max(20, content_right - 16)
+            avail_w = max(20, content_right - 12)
             lines = _wrap_three_lines_hard_clip(self.item.preview_text, fm, avail_w)
             y = 11
             p.save()
@@ -235,7 +280,7 @@ class _CardFaceWidget(QWidget):
 
 
 def _wrap_three_lines_hard_clip(text: str, fm: QFontMetrics, max_w: int) -> list[str]:
-    """Word/char wrap up to 3 lines, hard-clipping overflow on line 3 without ellipsis (Win11)."""
+    """Word/char wrap up to 3 lines, hard-clipping overflow on line 3 without ellipsis."""
     out: list[str] = []
     for raw_line in text.split("\n"):
         if len(out) >= 3:
@@ -271,11 +316,15 @@ def _wrap_three_lines_hard_clip(text: str, fm: QFontMetrics, max_w: int) -> list
 
 
 class ClipCard(QWidget):
-    """Clipboard item row with animated Win11 inline horizontal slide-out action drawer (···)."""
+    """Clipboard row with direct Trash/Pin/⋮ tiles and animated slide-out drawer for extra actions."""
 
     pasteRequested = pyqtSignal(int, bool)  # (item_id, plain_only)
     pinToggled = pyqtSignal(int)
     deleteRequested = pyqtSignal(int)
+    qrRequested = pyqtSignal(int)
+    editRequested = pyqtSignal(int)
+    openTargetRequested = pyqtSignal(str)
+    saveImageRequested = pyqtSignal(int)
     drawerOpened = pyqtSignal(object)
 
     def __init__(self, item: ClipItem, palette: ThemePalette, parent: QWidget | None = None) -> None:
@@ -286,34 +335,68 @@ class ClipCard(QWidget):
         self._slide_offset = 0.0
         self.setFixedHeight(CARD_HEIGHT)
 
-        self._drawer_buttons: list[QPushButton] = []
-        if item.is_html:
-            btn_plain = QPushButton(self)
-            btn_plain.setToolTip("Paste as Text")
-            btn_plain.setProperty("drawerTile", True)
-            btn_plain.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_plain.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn_plain.clicked.connect(lambda: self.pasteRequested.emit(self.item.id, True))
-            self._drawer_buttons.append(btn_plain)
-
-        btn_del = QPushButton(self)
-        btn_del.setToolTip("Delete")
-        btn_del.setProperty("drawerTile", True)
-        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_del.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn_del.clicked.connect(lambda: self.deleteRequested.emit(self.item.id))
-        self._drawer_buttons.append(btn_del)
+        self._drawer_buttons: list[tuple[QToolButton, str]] = []
+        if item.is_image:
+            self._add_drawer_action(
+                "Save", "save", "Save Image…",
+                lambda: self._run_drawer_action(lambda: self.saveImageRequested.emit(self.item.id)),
+            )
+            if item.blob_path:
+                bp = item.blob_path
+                self._add_drawer_action(
+                    "Open", "open_image", "Open Image",
+                    lambda p=bp: self._run_drawer_action(lambda: self.openTargetRequested.emit(p)),
+                )
+        else:
+            self._add_drawer_action(
+                "QR", "qr_code", "Show QR Code",
+                lambda: self._run_drawer_action(lambda: self.qrRequested.emit(self.item.id)),
+            )
+            self._add_drawer_action(
+                "Edit", "edit", "Edit Contents",
+                lambda: self._run_drawer_action(lambda: self.editRequested.emit(self.item.id)),
+            )
+            target = extract_action_target(item.plain_text or item.preview_text)
+            if target is not None:
+                t_kind, t_val = target
+                tip = f"Open URL: {t_val[:80]}" if t_kind == "url" else f"Open Path: {t_val[:80]}"
+                self._add_drawer_action(
+                    "Open", "open_url", tip,
+                    lambda v=t_val: self._run_drawer_action(lambda: self.openTargetRequested.emit(v)),
+                )
+            if item.is_html:
+                self._add_drawer_action(
+                    "Plain", "paste_as_text", "Paste as Text",
+                    lambda: self._run_drawer_action(lambda: self.pasteRequested.emit(self.item.id, True)),
+                )
 
         self.face = _CardFaceWidget(item, palette, self)
         self.face.clicked.connect(self._on_face_clicked)
-        self.face.more_btn.clicked.connect(self.toggle_drawer)
+        self.face.trash_btn.clicked.connect(lambda: self.deleteRequested.emit(self.item.id))
         self.face.pin_btn.clicked.connect(lambda: self.pinToggled.emit(self.item.id))
+        self.face.more_btn.clicked.connect(self.toggle_drawer)
 
         self._anim = QPropertyAnimation(self, b"slideOffset", self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(150)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.apply_theme(palette)
+
+    def _add_drawer_action(self, label: str, icon_name: str, tooltip: str, handler) -> None:
+        btn = QToolButton(self)
+        btn.setText(label)
+        btn.setToolTip(tooltip)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        btn.setProperty("drawerTile", True)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.clicked.connect(handler)
+        btn.setVisible(False)
+        self._drawer_buttons.append((btn, icon_name))
+
+    def _run_drawer_action(self, fn) -> None:
+        self.set_drawer_open(False, animate=False)
+        fn()
 
     @property
     def is_drawer_open(self) -> bool:
@@ -338,7 +421,7 @@ class ClipCard(QWidget):
         off = int(round(self._slide_offset))
         self.face.setGeometry(-off, 0, w, CARD_HEIGHT)
         start_x = w - off + DRAWER_GAP
-        for idx, btn in enumerate(self._drawer_buttons):
+        for idx, (btn, _icon_name) in enumerate(self._drawer_buttons):
             bx = start_x + idx * (DRAWER_TILE_W + DRAWER_GAP)
             btn.setGeometry(bx, 0, DRAWER_TILE_W, CARD_HEIGHT)
             btn.setVisible(off > 2)
@@ -380,19 +463,225 @@ class ClipCard(QWidget):
     def apply_theme(self, palette: ThemePalette) -> None:
         self._palette = palette
         self.face.apply_theme(palette)
-        for btn in self._drawer_buttons:
-            icon_name = "paste_as_text" if btn.toolTip() == "Paste as Text" else "trash"
+        for btn, icon_name in self._drawer_buttons:
             btn.setIcon(make_icon(icon_name, palette.text, 18))
             btn.setIconSize(QSize(18, 18))
 
 
+class _QrOverlayView(QWidget):
+    """Inline scannable QR code view inside the Clipboard tab (zero external popups)."""
+
+    backRequested = pyqtSignal()
+    saveQrRequested = pyqtSignal(object)  # QPixmap
+
+    def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._pixmap: QPixmap | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 14)
+        lay.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self._back_btn = QPushButton()
+        self._back_btn.setFixedSize(28, 28)
+        self._back_btn.setToolTip("Back to Clipboard (Esc)")
+        self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._back_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._back_btn.clicked.connect(self.backRequested.emit)
+        hdr.addWidget(self._back_btn)
+
+        self._title = QLabel("QR Code")
+        hdr.addWidget(self._title)
+        hdr.addStretch(1)
+
+        self._save_btn = QPushButton("Save PNG")
+        self._save_btn.setFixedHeight(28)
+        self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._save_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._save_btn.clicked.connect(self._on_save)
+        hdr.addWidget(self._save_btn)
+        lay.addLayout(hdr)
+
+        lay.addStretch(1)
+
+        self._frame = QWidget()
+        self._frame.setObjectName("qrFrame")
+        self._frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        fl = QVBoxLayout(self._frame)
+        fl.setContentsMargins(10, 10, 10, 10)
+        self._qr_lbl = QLabel()
+        self._qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        fl.addWidget(self._qr_lbl)
+        lay.addWidget(self._frame, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._preview_lbl = QLabel()
+        self._preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview_lbl.setWordWrap(True)
+        self._preview_lbl.setMaximumHeight(44)
+        lay.addWidget(self._preview_lbl)
+
+        lay.addStretch(1)
+        self.apply_theme(palette)
+
+    def _on_save(self) -> None:
+        if self._pixmap is not None and not self._pixmap.isNull():
+            self.saveQrRequested.emit(self._pixmap)
+
+    def set_text(self, text: str) -> None:
+        px = make_qr_pixmap(text, target_px=216)
+        self._pixmap = px
+        if px is not None and not px.isNull():
+            self._qr_lbl.setPixmap(px)
+            self._qr_lbl.setText("")
+            self._save_btn.setVisible(True)
+        else:
+            self._qr_lbl.setPixmap(QPixmap())
+            self._qr_lbl.setText("Text is too long to encode as a QR code\n(max ~2,950 UTF-8 bytes).")
+            self._save_btn.setVisible(False)
+        compact = " ".join(text.split())
+        if len(compact) > 96:
+            compact = compact[:95] + "…"
+        self._preview_lbl.setText(compact)
+
+    def apply_theme(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self._back_btn.setIcon(make_icon("back", pal.text_muted, 15))
+        self._back_btn.setIconSize(QSize(15, 15))
+        self._back_btn.setStyleSheet(
+            f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px; }}"
+            f"QPushButton:hover {{ background: {pal.button_hover}; }}"
+        )
+        self._title.setStyleSheet(
+            f"color: {pal.text}; font-size: 14.5px; font-weight: 600; background: transparent;"
+        )
+        self._save_btn.setStyleSheet(
+            f"QPushButton {{ background: {pal.button_bg}; color: {pal.text}; border: 1px solid {pal.button_border};"
+            f" border-radius: 4px; padding: 0px 10px; font-size: 12px; font-weight: 500; }}"
+            f"QPushButton:hover {{ background: {pal.button_hover}; }}"
+        )
+        self._frame.setStyleSheet(
+            f"#qrFrame {{ background: #FFFFFF; border: 1px solid {pal.card_border}; border-radius: 8px; }}"
+        )
+        self._qr_lbl.setStyleSheet("color: #333333; font-size: 12.5px; background: transparent;")
+        self._preview_lbl.setStyleSheet(
+            f"color: {pal.text_muted}; font-size: 12px; background: transparent;"
+        )
+
+
+class _EditOverlayView(QWidget):
+    """Inline text editor view inside the Clipboard tab (Ctrl+Enter to save, Esc to cancel)."""
+
+    backRequested = pyqtSignal()
+    saved = pyqtSignal(int, str)
+
+    def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._item_id = -1
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self._back_btn = QPushButton()
+        self._back_btn.setFixedSize(28, 28)
+        self._back_btn.setToolTip("Cancel (Esc)")
+        self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._back_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._back_btn.clicked.connect(self.backRequested.emit)
+        hdr.addWidget(self._back_btn)
+
+        self._title = QLabel("Edit Contents")
+        hdr.addWidget(self._title)
+        hdr.addStretch(1)
+
+        self._save_btn = QPushButton("Save")
+        self._save_btn.setFixedHeight(28)
+        self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._save_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._save_btn.clicked.connect(self._commit)
+        hdr.addWidget(self._save_btn)
+        lay.addLayout(hdr)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText("Edit clipboard text…")
+        self.editor.installEventFilter(self)
+        lay.addWidget(self.editor, 1)
+
+        self._hint = QLabel("Ctrl+Enter to save · Esc to cancel")
+        lay.addWidget(self._hint)
+
+        self.apply_theme(palette)
+
+    def load_item(self, item: ClipItem) -> None:
+        self._item_id = item.id
+        self.editor.setPlainText(item.plain_text if item.plain_text is not None else item.preview_text)
+        self.editor.setFocus()
+        cur = self.editor.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self.editor.setTextCursor(cur)
+
+    def _commit(self) -> None:
+        txt = self.editor.toPlainText()
+        if self._item_id >= 0 and txt.strip():
+            self.saved.emit(self._item_id, txt)
+        else:
+            self.backRequested.emit()
+
+    def eventFilter(self, obj, event: QEvent) -> bool:
+        if obj is self.editor and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            mods = event.modifiers()
+            if key == Qt.Key.Key_Escape:
+                self.backRequested.emit()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (mods & Qt.KeyboardModifier.ControlModifier):
+                self._commit()
+                return True
+        return super().eventFilter(obj, event)
+
+    def apply_theme(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self._back_btn.setIcon(make_icon("back", pal.text_muted, 15))
+        self._back_btn.setIconSize(QSize(15, 15))
+        self._back_btn.setStyleSheet(
+            f"QPushButton {{ background: {pal.button_bg}; border: 1px solid {pal.button_border}; border-radius: 4px; }}"
+            f"QPushButton:hover {{ background: {pal.button_hover}; }}"
+        )
+        self._title.setStyleSheet(
+            f"color: {pal.text}; font-size: 14.5px; font-weight: 600; background: transparent;"
+        )
+        self._save_btn.setStyleSheet(
+            f"QPushButton {{ background: {pal.accent}; color: {pal.badge_fg}; border: none;"
+            f" border-radius: 4px; padding: 0px 14px; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {pal.accent_hover}; }}"
+        )
+        self.editor.setStyleSheet(
+            f"QPlainTextEdit {{ background: {pal.input_bg}; color: {pal.text};"
+            f" border: 1px solid {pal.input_border}; border-bottom: 2px solid {pal.accent};"
+            f" border-radius: 6px; padding: 8px; font-size: 13px; }}"
+        )
+        self._hint.setStyleSheet(
+            f"color: {pal.text_muted}; font-size: 11.5px; background: transparent;"
+        )
+
+
 class ClipboardTab(QWidget):
-    """Generation-cached Windows 11 Clipboard history view with optional Ctrl+F filter bar."""
+    """Generation-cached Clipboard history view with embedded Trash/Pin/⋮ tiles, dots drawer, QR & Edit views."""
 
     pasteRequested = pyqtSignal(int, bool)  # (item_id, plain_only)
     pinToggled = pyqtSignal(int)
     deleteRequested = pyqtSignal(int)
     clearAllRequested = pyqtSignal()
+    editSaved = pyqtSignal(int, str)
+    openTargetRequested = pyqtSignal(str)
+    saveImageRequested = pyqtSignal(int)
+    saveQrRequested = pyqtSignal(object)  # QPixmap
 
     def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -404,15 +693,24 @@ class ClipboardTab(QWidget):
         self._rendered_gen = -1
         self._filter_active = False
 
-        outer = QVBoxLayout(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._view_stack = QStackedWidget(self)
+        root.addWidget(self._view_stack, 1)
+
+        # Page 0: Main Clipboard list
+        self._list_page = QWidget()
+        outer = QVBoxLayout(self._list_page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Optional Ctrl+F filter bar (hidden by default to preserve clean Win11 resting layout)
-        self._filter_wrap = QWidget(self)
+        # Optional Ctrl+F filter bar
+        self._filter_wrap = QWidget(self._list_page)
         self._filter_wrap.setVisible(False)
         fw = QHBoxLayout(self._filter_wrap)
-        fw.setContentsMargins(16, 4, 16, 4)
+        fw.setContentsMargins(14, 6, 14, 4)
         self._filter_box = QWidget(self._filter_wrap)
         self._filter_box.setObjectName("clipFilterBox")
         self._filter_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -438,7 +736,7 @@ class ClipboardTab(QWidget):
         fw.addWidget(self._filter_box)
         outer.addWidget(self._filter_wrap)
 
-        self.scroll = QScrollArea(self)
+        self.scroll = QScrollArea(self._list_page)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -450,7 +748,7 @@ class ClipboardTab(QWidget):
         self._vbox.setContentsMargins(14, 10, 14, 14)
         self._vbox.setSpacing(8)
 
-        # Scrollable sub-header: "Clipboard" + subtle search button + dynamic "Clear all"
+        # Sub-header: "Clipboard" + search button + dynamic "Clear all"
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 2)
         hdr.setSpacing(6)
@@ -497,11 +795,53 @@ class ClipboardTab(QWidget):
 
         self._vbox.addStretch(1)
         self.scroll.setWidget(self._container)
+        self._view_stack.addWidget(self._list_page)
+
+        # Page 1: Inline QR Code overlay
+        self._qr_view = _QrOverlayView(palette, self)
+        self._qr_view.backRequested.connect(self.close_overlay)
+        self._qr_view.saveQrRequested.connect(self.saveQrRequested.emit)
+        self._view_stack.addWidget(self._qr_view)
+
+        # Page 2: Inline Edit Contents overlay
+        self._edit_view = _EditOverlayView(palette, self)
+        self._edit_view.backRequested.connect(self.close_overlay)
+        self._edit_view.saved.connect(self._on_edit_saved)
+        self._view_stack.addWidget(self._edit_view)
+
         self.apply_theme(palette)
 
     @property
     def is_filter_visible(self) -> bool:
         return self._filter_active
+
+    @property
+    def is_overlay_open(self) -> bool:
+        return self._view_stack.currentIndex() != 0
+
+    def close_overlay(self) -> bool:
+        if self._view_stack.currentIndex() != 0:
+            self._view_stack.setCurrentIndex(0)
+            return True
+        return False
+
+    def show_qr_for_item(self, item_id: int) -> None:
+        item = next((it for it in self._all_items if it.id == item_id), None)
+        if item is None or item.is_image:
+            return
+        self._qr_view.set_text(item.plain_text if item.plain_text is not None else item.preview_text)
+        self._view_stack.setCurrentWidget(self._qr_view)
+
+    def show_edit_for_item(self, item_id: int) -> None:
+        item = next((it for it in self._all_items if it.id == item_id), None)
+        if item is None or item.is_image:
+            return
+        self._edit_view.load_item(item)
+        self._view_stack.setCurrentWidget(self._edit_view)
+
+    def _on_edit_saved(self, item_id: int, new_text: str) -> None:
+        self._view_stack.setCurrentIndex(0)
+        self.editSaved.emit(item_id, new_text)
 
     def set_filter_visible(self, visible: bool) -> None:
         self._filter_active = visible
@@ -542,25 +882,54 @@ class ClipboardTab(QWidget):
         self._palette = palette
         btn_hover = "rgba(255,255,255,20)" if palette.is_dark else "rgba(0,0,0,12)"
         btn_press = "rgba(255,255,255,30)" if palette.is_dark else "rgba(0,0,0,20)"
+        r_in = int(TILE_RADIUS)
+        r_out = int(CARD_RADIUS)
 
-        # Single parent stylesheet covers all card buttons & slide-out drawer tiles (fast theme switch)
+        # Single parent stylesheet covers embedded Trash/Pin/⋮ tiles + slide-out drawer buttons
         self.setStyleSheet(
             f"#clipFilterBox {{"
             f"  background: {palette.input_bg};"
             f"  border: 1px solid {palette.input_border};"
             f"  border-bottom: 2px solid {palette.accent};"
-            f"  border-radius: 2px;"
+            f"  border-radius: 4px;"
             f"}}"
-            f"QPushButton[cardBtn='true'] {{ background: transparent; border: none; border-radius: 2px; }}"
-            f"QPushButton[cardBtn='true']:hover {{ background: {btn_hover}; }}"
-            f"QPushButton[cardBtn='true']:pressed {{ background: {btn_press}; }}"
-            f"QPushButton[drawerTile='true'] {{"
+            f"QPushButton[actionTile='trash'] {{"
+            f"  background: {palette.trash_tile_bg};"
+            f"  border: 1px solid {palette.trash_tile_border};"
+            f"  border-radius: {r_in}px;"
+            f"}}"
+            f"QPushButton[actionTile='trash']:hover {{ background: {palette.trash_tile_hover}; }}"
+            f"QPushButton[actionTile='trash']:pressed {{ background: {palette.trash_tile_pressed}; }}"
+            f"QPushButton[actionTile='pin'] {{"
+            f"  background: {palette.pin_tile_bg};"
+            f"  border: 1px solid {palette.pin_tile_border};"
+            f"  border-radius: {r_in}px;"
+            f"}}"
+            f"QPushButton[actionTile='pin']:hover {{ background: {palette.pin_tile_hover}; }}"
+            f"QPushButton[actionTile='pin']:pressed {{ background: {palette.pin_tile_pressed}; }}"
+            f"QPushButton[actionTile='pin'][pinned='true'] {{"
+            f"  background: {palette.pin_tile_active_bg};"
+            f"  border: 1.5px solid {palette.pin_tile_fg};"
+            f"}}"
+            f"QPushButton[actionTile='dots'] {{"
+            f"  background: {palette.dots_tile_bg};"
+            f"  border: 1px solid {palette.dots_tile_border};"
+            f"  border-radius: {r_in}px;"
+            f"}}"
+            f"QPushButton[actionTile='dots']:hover {{ background: {palette.dots_tile_hover}; }}"
+            f"QPushButton[actionTile='dots']:pressed {{ background: {palette.dots_tile_pressed}; }}"
+            f"QToolButton[drawerTile='true'] {{"
             f"  background: {palette.card_bg};"
+            f"  color: {palette.text};"
             f"  border: 1px solid {palette.card_border};"
-            f"  border-radius: 2px;"
+            f"  border-radius: {r_out}px;"
+            f"  font-size: 10.5px;"
+            f"  font-weight: 500;"
+            f"  padding-top: 16px;"
+            f"  padding-bottom: 12px;"
             f"}}"
-            f"QPushButton[drawerTile='true']:hover {{ background: {palette.card_hover}; }}"
-            f"QPushButton[drawerTile='true']:pressed {{ background: {palette.card_pressed}; }}"
+            f"QToolButton[drawerTile='true']:hover {{ background: {palette.card_hover}; border-color: {palette.accent}; }}"
+            f"QToolButton[drawerTile='true']:pressed {{ background: {palette.card_pressed}; }}"
         )
         self._filter_ico.setPixmap(make_icon("search", palette.text_muted, 14).pixmap(14, 14))
         self.filter_edit.setStyleSheet(
@@ -588,7 +957,7 @@ class ClipboardTab(QWidget):
         self.search_toggle_btn.setIcon(make_icon("search", palette.text_muted, 14))
         self.search_toggle_btn.setIconSize(QSize(14, 14))
         self.search_toggle_btn.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
+            f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 4px; }}"
             f"QPushButton:hover {{ background: {btn_hover}; border-color: {palette.button_border}; }}"
             f"QPushButton:pressed {{ background: {btn_press}; }}"
         )
@@ -597,7 +966,7 @@ class ClipboardTab(QWidget):
             f"  background: {palette.button_bg};"
             f"  color: {palette.text};"
             f"  border: 1px solid {palette.button_border};"
-            f"  border-radius: 2px;"
+            f"  border-radius: 4px;"
             f"  padding: 0px 11px;"
             f"  font-size: 12px;"
             f"  font-weight: 500;"
@@ -611,6 +980,8 @@ class ClipboardTab(QWidget):
         self._empty_sub.setStyleSheet(
             f"color: {palette.text_muted}; font-size: 13px; background: transparent;"
         )
+        self._qr_view.apply_theme(palette)
+        self._edit_view.apply_theme(palette)
         for card in self._cards:
             card.apply_theme(palette)
 
@@ -619,6 +990,7 @@ class ClipboardTab(QWidget):
         gen = store.history_gen
         if not force and gen == self._rendered_gen:
             if reset_focus:
+                self.close_overlay()
                 self.close_open_drawer()
                 self.reset_scroll()
             return False
@@ -669,6 +1041,10 @@ class ClipboardTab(QWidget):
             card.pasteRequested.connect(self.pasteRequested.emit)
             card.pinToggled.connect(self.pinToggled.emit)
             card.deleteRequested.connect(self.deleteRequested.emit)
+            card.qrRequested.connect(self.show_qr_for_item)
+            card.editRequested.connect(self.show_edit_for_item)
+            card.openTargetRequested.connect(self.openTargetRequested.emit)
+            card.saveImageRequested.connect(self.saveImageRequested.emit)
             card.drawerOpened.connect(self._on_drawer_opened)
             self._cards_layout.addWidget(card)
             self._cards.append(card)

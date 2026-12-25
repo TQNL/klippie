@@ -20,6 +20,23 @@ class ThemePalette:
     card_pressed: str
     card_focus_bg: str
     card_border: str
+    # Embedded card action tiles (Trash=red, Pin=blue, Dots=grey)
+    pin_tile_bg: str
+    pin_tile_hover: str
+    pin_tile_pressed: str
+    pin_tile_border: str
+    pin_tile_active_bg: str
+    pin_tile_fg: str
+    trash_tile_bg: str
+    trash_tile_hover: str
+    trash_tile_pressed: str
+    trash_tile_border: str
+    trash_tile_fg: str
+    dots_tile_bg: str
+    dots_tile_hover: str
+    dots_tile_pressed: str
+    dots_tile_border: str
+    dots_tile_fg: str
     button_bg: str
     button_hover: str
     button_pressed: str
@@ -49,10 +66,26 @@ LIGHT_PALETTE = ThemePalette(
     window_border="#C8C8C8",
     divider="#E2E2E2",
     card_bg="#FFFFFF",
-    card_hover="#F5F5F5",
-    card_pressed="#ECECEC",
-    card_focus_bg="#F2F8FE",
+    card_hover="#F7F7F7",
+    card_pressed="#EFEFEF",
+    card_focus_bg="#FFFFFF",
     card_border="#DFDFDF",
+    pin_tile_bg="#F2F8FE",
+    pin_tile_hover="#E3F0FD",
+    pin_tile_pressed="#D2E7FB",
+    pin_tile_border="#C7E0F9",
+    pin_tile_active_bg="#DCECFB",
+    pin_tile_fg="#0067C0",
+    trash_tile_bg="#FEF2F2",
+    trash_tile_hover="#FDE1E1",
+    trash_tile_pressed="#F9CECE",
+    trash_tile_border="#F5C6C6",
+    trash_tile_fg="#C42B1C",
+    dots_tile_bg="#F3F4F6",
+    dots_tile_hover="#E6E8ED",
+    dots_tile_pressed="#D9DCE3",
+    dots_tile_border="#DCDFE5",
+    dots_tile_fg="#5C616B",
     button_bg="#FFFFFF",
     button_hover="#F0F0F0",
     button_pressed="#E6E6E6",
@@ -83,8 +116,24 @@ DARK_PALETTE = ThemePalette(
     card_bg="#242424",
     card_hover="#2B2B2B",
     card_pressed="#333333",
-    card_focus_bg="#212D38",
+    card_focus_bg="#242424",
     card_border="#343434",
+    pin_tile_bg="#212D38",
+    pin_tile_hover="#283847",
+    pin_tile_pressed="#1B2630",
+    pin_tile_border="#304A61",
+    pin_tile_active_bg="#243E54",
+    pin_tile_fg="#60CDFF",
+    trash_tile_bg="#382124",
+    trash_tile_hover="#47282D",
+    trash_tile_pressed="#2F1A1D",
+    trash_tile_border="#613339",
+    trash_tile_fg="#FF7B82",
+    dots_tile_bg="#2C2C2E",
+    dots_tile_hover="#37373B",
+    dots_tile_pressed="#232325",
+    dots_tile_border="#3E3E43",
+    dots_tile_fg="#A6A6A6",
     button_bg="#262626",
     button_hover="#303030",
     button_pressed="#393939",

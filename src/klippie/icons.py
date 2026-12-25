@@ -161,6 +161,95 @@ def _cached_icon(name: str, color: str, size: int, dpr: float) -> QIcon:
         for cx in (0.22, 0.50, 0.78):
             p.drawEllipse(QPointF(s * cx, cy), s * 0.065, s * 0.065)
 
+    elif name == "more_vert":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        cx = s * 0.50
+        for cy in (0.23, 0.50, 0.77):
+            p.drawEllipse(QPointF(cx, s * cy), s * 0.075, s * 0.075)
+
+    elif name == "qr_code":
+        # Crisp 3-finder QR code glyph
+        p.setPen(_pen(color, 1.35))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.14, s * 0.28, s * 0.28), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(s * 0.58, s * 0.14, s * 0.28, s * 0.28), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.58, s * 0.28, s * 0.28), 1.0, 1.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        for rx, ry in ((0.24, 0.24), (0.68, 0.24), (0.24, 0.68)):
+            p.drawRect(QRectF(s * rx, s * ry, s * 0.08, s * 0.08))
+        # Data modules in bottom-right quadrant
+        for rx, ry, rw, rh in (
+            (0.56, 0.56, 0.10, 0.10),
+            (0.74, 0.56, 0.12, 0.10),
+            (0.56, 0.74, 0.14, 0.12),
+            (0.76, 0.74, 0.10, 0.12),
+        ):
+            p.drawRect(QRectF(s * rx, s * ry, s * rw, s * rh))
+
+    elif name == "edit":
+        # Crisp diagonal pencil glyph
+        p.setPen(_pen(color, 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        pen_path = QPainterPath()
+        pen_path.moveTo(s * 0.16, s * 0.84)
+        pen_path.lineTo(s * 0.22, s * 0.62)
+        pen_path.lineTo(s * 0.68, s * 0.16)
+        pen_path.lineTo(s * 0.84, s * 0.32)
+        pen_path.lineTo(s * 0.38, s * 0.78)
+        pen_path.closeSubpath()
+        p.drawPath(pen_path)
+        p.drawLine(QPointF(s * 0.58, s * 0.26), QPointF(s * 0.74, s * 0.42))
+
+    elif name == "open_url":
+        # Box with outward top-right arrow
+        p.setPen(_pen(color, 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        box = QPainterPath()
+        box.moveTo(s * 0.48, s * 0.22)
+        box.lineTo(s * 0.22, s * 0.22)
+        box.quadTo(s * 0.16, s * 0.22, s * 0.16, s * 0.28)
+        box.lineTo(s * 0.16, s * 0.78)
+        box.quadTo(s * 0.16, s * 0.84, s * 0.22, s * 0.84)
+        box.lineTo(s * 0.72, s * 0.84)
+        box.quadTo(s * 0.78, s * 0.84, s * 0.78, s * 0.78)
+        box.lineTo(s * 0.78, s * 0.52)
+        p.drawPath(box)
+        p.drawLine(QPointF(s * 0.48, s * 0.52), QPointF(s * 0.84, s * 0.16))
+        p.drawLine(QPointF(s * 0.60, s * 0.16), QPointF(s * 0.84, s * 0.16))
+        p.drawLine(QPointF(s * 0.84, s * 0.16), QPointF(s * 0.84, s * 0.40))
+
+    elif name == "save":
+        # Download/save arrow into tray
+        p.setPen(_pen(color, 1.45))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(s * 0.50, s * 0.16), QPointF(s * 0.50, s * 0.64))
+        p.drawLine(QPointF(s * 0.30, s * 0.46), QPointF(s * 0.50, s * 0.66))
+        p.drawLine(QPointF(s * 0.70, s * 0.46), QPointF(s * 0.50, s * 0.66))
+        tray = QPainterPath()
+        tray.moveTo(s * 0.18, s * 0.66)
+        tray.lineTo(s * 0.18, s * 0.80)
+        tray.quadTo(s * 0.18, s * 0.84, s * 0.24, s * 0.84)
+        tray.lineTo(s * 0.76, s * 0.84)
+        tray.quadTo(s * 0.82, s * 0.84, s * 0.82, s * 0.80)
+        tray.lineTo(s * 0.82, s * 0.66)
+        p.drawPath(tray)
+
+    elif name == "open_image":
+        # Framed mountain/sun image icon
+        p.setPen(_pen(color, 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.18, s * 0.72, s * 0.64), 2.0, 2.0)
+        p.drawEllipse(QPointF(s * 0.34, s * 0.38), s * 0.07, s * 0.07)
+        mtn = QPainterPath()
+        mtn.moveTo(s * 0.18, s * 0.76)
+        mtn.lineTo(s * 0.44, s * 0.50)
+        mtn.lineTo(s * 0.58, s * 0.64)
+        mtn.lineTo(s * 0.68, s * 0.54)
+        mtn.lineTo(s * 0.82, s * 0.76)
+        p.drawPath(mtn)
+
     elif name in ("pin_outline", "pin_filled"):
         # Diagonal pushpin matching Win11 (pointing bottom-left)
         p.save()
