@@ -1,0 +1,381 @@
+"""Self-contained SQLite WAL clipboard & recents store with Windows 11 semantics."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import html
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import time
+import uuid
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QImage, QPainter
+
+from .config import blobs_dir, db_path, load_config, thumbs_dir
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_STYLE_SCRIPT_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+
+
+@dataclass(slots=True)
+class ClipItem:
+    id: int
+    kind: str  # "text", "html", "image"
+    preview_text: str
+    plain_text: str | None
+    html_text: str | None
+    mime_type: str
+    blob_path: str | None
+    thumb_path: str | None
+    width: int
+    height: int
+    byte_size: int
+    pinned: bool
+    created_at: float
+
+    @property
+    def is_html(self) -> bool:
+        return self.kind == "html" and bool(self.html_text)
+
+    @property
+    def is_image(self) -> bool:
+        return self.kind == "image" and bool(self.blob_path)
+
+
+def strip_html_to_plain(raw_html: str) -> str:
+    """Fallback HTML->plain text conversion when text/plain was not offered alongside text/html."""
+    cleaned = _STYLE_SCRIPT_RE.sub("", raw_html)
+    cleaned = re.sub(r"<(br|p|div|li|tr|h[1-6])\b[^>]*>", "\n", cleaned, flags=re.IGNORECASE)
+    cleaned = _TAG_RE.sub("", cleaned)
+    cleaned = html.unescape(cleaned)
+    lines = [ln.rstrip() for ln in cleaned.replace("\r\n", "\n").replace("\r", "\n").splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def make_preview_text(plain: str) -> str:
+    """Normalize line breaks and cap stored preview length for instant card rendering."""
+    normalized = plain.replace("\r\n", "\n").replace("\r", "\n")
+    # Strip leading empty lines so cards don't appear blank
+    lines = normalized.split("\n")
+    while len(lines) > 1 and not lines[0].strip():
+        lines.pop(0)
+    return "\n".join(lines[:6])[:600]
+
+
+def _render_image_thumb(image_bytes: bytes, mime_type: str, out_path: Path) -> tuple[int, int, str | None]:
+    """Decode image once on copy, composite alpha over #D3D3D3 (Win11), save 2x aspect-fit PNG thumb."""
+    fmt = "PNG" if "png" in mime_type.lower() else None
+    img = QImage.fromData(image_bytes, fmt) if fmt else QImage.fromData(image_bytes)
+    if img.isNull():
+        img = QImage.fromData(image_bytes)
+    if img.isNull():
+        return 0, 0, None
+    orig_w, orig_h = img.width(), img.height()
+
+    # Max display height is 68 logical px -> render at 2.5x = 170 px tall, max width 560 px
+    max_h = 170
+    max_w = 560
+    if orig_h > max_h or orig_w > max_w:
+        scaled = img.scaled(
+            max_w,
+            max_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    else:
+        scaled = img
+
+    if scaled.hasAlphaChannel():
+        composed = QImage(scaled.size(), QImage.Format.Format_RGB32)
+        composed.fill(QColor("#D3D3D3"))
+        painter = QPainter(composed)
+        painter.drawImage(0, 0, scaled)
+        painter.end()
+        scaled = composed
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if scaled.save(str(out_path), "PNG", 85):
+        return orig_w, orig_h, str(out_path)
+    return orig_w, orig_h, None
+
+
+class ClipboardStore:
+    """Thread-safe SQLite WAL store for Klippie history and Emoji/Kaomoji/Symbol recents."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path or db_path()
+        self._blobs = blobs_dir() if path is None else self._path.parent / "blobs"
+        self._thumbs = thumbs_dir() if path is None else self._path.parent / "thumbs"
+        self._blobs.mkdir(parents=True, exist_ok=True)
+        self._thumbs.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._con = sqlite3.connect(str(self._path), check_same_thread=False, timeout=5.0)
+        self._con.row_factory = sqlite3.Row
+        try:
+            os.chmod(self._path, 0o600)
+        except OSError:
+            pass
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._con.execute("PRAGMA journal_mode=WAL")
+            self._con.execute("PRAGMA synchronous=NORMAL")
+            self._con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    preview_text TEXT NOT NULL,
+                    plain_text TEXT,
+                    html_text TEXT,
+                    mime_type TEXT NOT NULL,
+                    blob_path TEXT,
+                    thumb_path TEXT,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    byte_size INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            self._con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recents (
+                    kind TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    last_used REAL NOT NULL,
+                    PRIMARY KEY (kind, value)
+                )
+                """
+            )
+            self._con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC, id DESC)"
+            )
+            self._con.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._con.close()
+
+    @staticmethod
+    def _row_to_item(row: sqlite3.Row) -> ClipItem:
+        return ClipItem(
+            id=int(row["id"]),
+            kind=str(row["kind"]),
+            preview_text=str(row["preview_text"]),
+            plain_text=row["plain_text"],
+            html_text=row["html_text"],
+            mime_type=str(row["mime_type"]),
+            blob_path=row["blob_path"],
+            thumb_path=row["thumb_path"],
+            width=int(row["width"]),
+            height=int(row["height"]),
+            byte_size=int(row["byte_size"]),
+            pinned=bool(row["pinned"]),
+            created_at=float(row["created_at"]),
+        )
+
+    def add_text(self, plain_text: str, html_text: str | None = None) -> ClipItem | None:
+        if not plain_text and html_text:
+            plain_text = strip_html_to_plain(html_text)
+        if not plain_text or not plain_text.strip():
+            return None
+
+        max_bytes = int(load_config().get("max_item_bytes", 12 * 1024 * 1024))
+        raw_size = len(plain_text.encode("utf-8")) + (len(html_text.encode("utf-8")) if html_text else 0)
+        if raw_size > max_bytes:
+            return None
+
+        kind = "html" if (html_text and html_text.strip()) else "text"
+        mime = "text/html" if kind == "html" else "text/plain"
+        preview = make_preview_text(plain_text)
+        now = time.time()
+
+        with self._lock:
+            cur = self._con.execute(
+                """
+                INSERT INTO items (kind, preview_text, plain_text, html_text, mime_type, byte_size, pinned, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (kind, preview, plain_text, html_text if kind == "html" else None, mime, raw_size, now),
+            )
+            item_id = int(cur.lastrowid)
+            self._con.commit()
+            self._prune_unpinned_locked()
+            row = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return self._row_to_item(row) if row else None
+
+    def add_image(self, image_bytes: bytes, mime_type: str = "image/png") -> ClipItem | None:
+        if not image_bytes:
+            return None
+        max_bytes = int(load_config().get("max_item_bytes", 12 * 1024 * 1024))
+        if len(image_bytes) > max_bytes:
+            return None
+
+        ext = ".png"
+        if "jpeg" in mime_type or "jpg" in mime_type:
+            ext = ".jpg"
+        elif "webp" in mime_type:
+            ext = ".webp"
+        elif "bmp" in mime_type:
+            ext = ".bmp"
+
+        token = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:10]}"
+        blob_file = self._blobs / f"{token}{ext}"
+        thumb_file = self._thumbs / f"{token}.png"
+        blob_file.write_bytes(image_bytes)
+        w, h, thumb_path = _render_image_thumb(image_bytes, mime_type, thumb_file)
+        if w == 0 or h == 0:
+            blob_file.unlink(missing_ok=True)
+            thumb_file.unlink(missing_ok=True)
+            return None
+
+        now = time.time()
+        with self._lock:
+            cur = self._con.execute(
+                """
+                INSERT INTO items (
+                    kind, preview_text, plain_text, html_text, mime_type,
+                    blob_path, thumb_path, width, height, byte_size, pinned, created_at
+                )
+                VALUES ('image', '', NULL, NULL, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (mime_type, str(blob_file), thumb_path, w, h, len(image_bytes), now),
+            )
+            item_id = int(cur.lastrowid)
+            self._con.commit()
+            self._prune_unpinned_locked()
+            row = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return self._row_to_item(row) if row else None
+
+    def list_items(self) -> list[ClipItem]:
+        """Return items in strict reverse-chronological order (pinned items stay in place)."""
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT * FROM items ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+            return [self._row_to_item(r) for r in rows]
+
+    def get_item(self, item_id: int) -> ClipItem | None:
+        with self._lock:
+            row = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+            return self._row_to_item(row) if row else None
+
+    def unpinned_count(self) -> int:
+        with self._lock:
+            row = self._con.execute("SELECT COUNT(*) FROM items WHERE pinned = 0").fetchone()
+            return int(row[0]) if row else 0
+
+    def toggle_pin(self, item_id: int) -> bool | None:
+        """Toggle pin state in place (does NOT reorder). Returns new pinned bool."""
+        with self._lock:
+            row = self._con.execute("SELECT pinned FROM items WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return None
+            new_val = 0 if row["pinned"] else 1
+            self._con.execute("UPDATE items SET pinned = ? WHERE id = ?", (new_val, item_id))
+            self._con.commit()
+            if new_val == 0:
+                self._prune_unpinned_locked()
+            return bool(new_val)
+
+    def delete_item(self, item_id: int) -> bool:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT blob_path, thumb_path FROM items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if not row:
+                return False
+            self._con.execute("DELETE FROM items WHERE id = ?", (item_id,))
+            self._con.commit()
+            self._unlink_paths(row["blob_path"], row["thumb_path"])
+            return True
+
+    def clear_unpinned(self) -> int:
+        """Delete all unpinned items while preserving pinned items (Win11 Clear all)."""
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT blob_path, thumb_path FROM items WHERE pinned = 0"
+            ).fetchall()
+            cur = self._con.execute("DELETE FROM items WHERE pinned = 0")
+            self._con.commit()
+            for r in rows:
+                self._unlink_paths(r["blob_path"], r["thumb_path"])
+            return int(cur.rowcount)
+
+    def _prune_unpinned_locked(self) -> None:
+        cap = max(5, int(load_config().get("max_unpinned_items", 25)))
+        rows = self._con.execute(
+            """
+            SELECT id, blob_path, thumb_path FROM items
+            WHERE pinned = 0
+            ORDER BY created_at DESC, id DESC
+            LIMIT -1 OFFSET ?
+            """,
+            (cap,),
+        ).fetchall()
+        if not rows:
+            return
+        ids = [(r["id"],) for r in rows]
+        self._con.executemany("DELETE FROM items WHERE id = ?", ids)
+        self._con.commit()
+        for r in rows:
+            self._unlink_paths(r["blob_path"], r["thumb_path"])
+
+    @staticmethod
+    def _unlink_paths(*paths: str | None) -> None:
+        for p in paths:
+            if p:
+                try:
+                    Path(p).unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    # --- Emoji / Kaomoji / Symbol Recents ---
+
+    def record_recent(self, kind: str, value: str, label: str = "") -> None:
+        with self._lock:
+            self._con.execute(
+                """
+                INSERT INTO recents (kind, value, label, last_used)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(kind, value) DO UPDATE SET
+                    last_used = excluded.last_used,
+                    label = CASE WHEN excluded.label != '' THEN excluded.label ELSE recents.label END
+                """,
+                (kind, value, label, time.time()),
+            )
+            self._con.execute(
+                """
+                DELETE FROM recents
+                WHERE kind = ? AND value NOT IN (
+                    SELECT value FROM recents WHERE kind = ? ORDER BY last_used DESC LIMIT 36
+                )
+                """,
+                (kind, kind),
+            )
+            self._con.commit()
+
+    def list_recents(self, kind: str, limit: int = 24) -> list[tuple[str, str]]:
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT value, label FROM recents WHERE kind = ? ORDER BY last_used DESC LIMIT ?",
+                (kind, limit),
+            ).fetchall()
+            return [(str(r["value"]), str(r["label"])) for r in rows]
+
+
+def content_digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()

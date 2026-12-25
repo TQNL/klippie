@@ -2,22 +2,46 @@
 
 A lightweight, **100% offline Windows 11-style clipboard & input panel (`Win + V` / `Win + .`)** for **KDE Plasma 6 Wayland** — sister project to [Snippie](https://github.com/TQNL/snippie).
 
-> **Status (`v0.1.0` — Scaffold):** Repository and project structure only. Core implementation (`v1.0.0`) is up next once the Windows 11 visual and behavior reference pass is complete.
+## History & Context
 
-## Context
+Klippie was built alongside [Snippie](https://github.com/TQNL/snippie) after moving from Windows 11 to KDE Plasma 6 Wayland (Kubuntu 26.04 LTS). KDE's built-in Klipper is capable for clipboard storage, but bolting Windows 11's click-to-paste UX onto Klipper required fragile glue around async image loading, SQLite diffs, and non-paste buttons (trash/star/clear).
 
-Klippie was started alongside [Snippie](https://github.com/TQNL/snippie) after moving from Windows 11 to KDE Plasma 6 Wayland (Kubuntu 26.04 LTS). KDE's built-in Klipper is solid for storage, but replicating Windows 11's `Win + V` click-to-paste flow on top of Klipper requires fragile glue around async image loading, SQLite diffs, and non-paste actions (delete/pin/clear). Klippie aims to replace that with a clean, self-contained PyQt6 Fluent panel that owns its own Wayland clipboard store and paste lifecycle deterministically.
+Klippie (`v1.0.0`) replaces that split with a clean, self-contained PyQt6 Fluent panel built directly on KWin's native Wayland protocols (`ext-data-control-v1` + `LayerShellQt`):
 
-## Planned Scope (`v1.0.0`)
-
-- **Self-contained Wayland backend:** Direct Wayland clipboard watching (`wl-paste --watch` / `wl-copy`), local SQLite + cached-thumbnail store, and password-manager secret filtering (`x-kde-passwordManagerHint=secret`).
-- **Offline-first tabs:** **Clipboard**, **Emoji**, **Kaomoji**, and **Symbols** — intentionally omitting the online GIF tab (zero network calls).
-- **Deterministic click-to-paste:** Native support for Click-to-Paste, Pin (survives *Clear all*), Delete, Paste as plain text, and *Clear all* without guesswork or image-load races.
-- **Fluent Light/Dark UI:** Automatic KDE theme following, crisp HiDPI icons, smart placement near text caret / cursor (clamped to screen), and `Alt + Tab` / `Esc` / click-outside auto-dismiss.
+- **Zero Klipper glue or races:** Watches and serves multi-MIME Wayland clipboard selections (`text/html`, `text/plain`, `image/png`) directly over `ext-data-control-v1` with zero focus-grab popups and zero image re-encoding lag.
+- **100% offline:** Includes **Home (`Win + .`)**, **Emoji** (with live search & 6-swatch Fitzpatrick skin tones), **Kaomoji**, **Symbols**, and **Clipboard (`Win + V`)** — intentionally omitting the online GIF tab (zero network calls).
+- **Pixel-faithful Windows 11 26H2 Fluent UI:** `360 × 400` logical px Light/Dark adaptive flyout, `Emoji and more [⊞] [.]` draggable header, fixed `76 px` clipboard cards (3-line hard-clipped text, aspect-fit `#D3D3D3`-backed image thumbs), animated inline horizontal `···` slide-out drawer (*Paste as Text* + *Delete*), in-place pinning (survives *Clear all*), smart placement (AT-SPI caret → mouse cursor → bottom-right), and full keyboard navigation.
 
 ## AI Disclosure
 
-This project is being built collaboratively with AI coding assistants (primarily Gemini via Antigravity) under human direction, requirements, visual feedback, and live testing on KDE Plasma 6 Wayland. Review the code before relying on it in your own setup, as it is tailored around a personal KDE Wayland workflow rather than broad multi-distro packaging.
+This project was built collaboratively with AI coding assistants (primarily Gemini via Antigravity), which wrote the bulk of the code and automated checks under iterative human direction, Windows 11 reference measurements, visual feedback, and live testing on KDE Plasma 6 Wayland. Review the code before relying on it in your own setup, as it was tailored around one personal KDE Wayland workflow rather than broad multi-distro packaging.
+
+## Requirements & Install
+
+Tested on **Kubuntu 26.04 LTS (KDE Plasma 6.6, Wayland)**.
+
+- **Runtime:** Python 3, PyQt6, `python3-gi` (`Gio` + optional `Atspi` for caret placement), `ydotool` (`ydotoold` user service + `/dev/uinput` access), `libLayerShellQtInterface.so.6` (optional, for exact Wayland `(x, y)` margins), and `Noto Color Emoji`.
+
+```bash
+make install          # User-local (~/.local)
+# or:
+sudo make install-system   # System-wide (/usr/local)
+klippie --daemon
+```
+
+### Shortcuts & CLI
+
+- **`Win + V`**: Toggle **Clipboard history** (click any card to paste and close; click `···` for *Paste as Text* / *Delete*; click Pin to protect from *Clear all* and 25-item FIFO eviction).
+- **`Win + .`** / **`Win + ;`**: Toggle **Emoji and more** (type to search emojis, click to insert without polluting Clipboard history).
+
+```bash
+klippie --daemon        # Run warm background daemon
+klippie --clipboard     # Toggle Clipboard history
+klippie --emoji         # Toggle Emoji and more (Home)
+klippie --tab symbols   # Open a specific tab (home|emoji|kaomoji|symbols|clipboard)
+klippie --close         # Dismiss panel
+klippie --clear         # Clear all unpinned clipboard items
+```
 
 ## License
 
