@@ -85,13 +85,23 @@ def _read_fd_bounded(r_fd: int, max_bytes: int, timeout_s: float = 2.0) -> bytes
 def _write_fd_async(w_fd: int, data: bytes) -> None:
     def _worker() -> None:
         try:
+            os.set_blocking(w_fd, False)
             view = memoryview(data)
             sent = 0
+            deadline = time.monotonic() + 15.0
             while sent < len(view):
-                n = os.write(w_fd, view[sent:])
-                if n <= 0:
-                    break
-                sent += n
+                try:
+                    n = os.write(w_fd, view[sent:])
+                    if n <= 0:
+                        break
+                    sent += n
+                except BlockingIOError:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    _, ready, _ = select.select([], [w_fd], [], min(0.25, rem))
+                    if not ready:
+                        continue
         except OSError:
             pass
         finally:
@@ -169,6 +179,7 @@ class WaylandClipboardClient:
         self._device_id = 0
         self._manager_id = 0
         self._sources: dict[int, dict[str, bytes]] = {}
+        self._known_source_ids: set[int] = set()
         self._last_external_mimes: dict[str, bytes] | None = None
         self._active = False
         self._wake_r, self._wake_w = os.pipe()
@@ -256,6 +267,7 @@ class WaylandClipboardClient:
 
                 src_id = self._alloc_id()
                 self._sources[src_id] = full_map
+                self._known_source_ids.add(src_id)
                 buf = bytearray(_wl_msg(self._manager_id, 0, struct.pack("<I", src_id)))
                 for mime in full_map:
                     buf.extend(_wl_msg(src_id, 0, _wl_str(mime)))
@@ -477,6 +489,7 @@ class WaylandClipboardClient:
             self._next_id = 7
             self._free_ids.clear()
             self._sources.clear()
+            self._known_source_ids.clear()
         self._active = True
         self._ready.set()
 
@@ -526,6 +539,7 @@ class WaylandClipboardClient:
                             del_id = struct.unpack_from("<I", p, 0)[0]
                             if del_id >= 7:
                                 with self._send_lock:
+                                    self._known_source_ids.discard(del_id)
                                     if del_id not in self._sources and del_id not in self._free_ids:
                                         self._free_ids.append(del_id)
                     elif oid == dev_id:
@@ -558,7 +572,7 @@ class WaylandClipboardClient:
                             if slen > 0 and 4 + slen <= len(p):
                                 mime = p[4 : 4 + slen - 1].decode("utf-8", "ignore")
                                 offers[oid].append(mime)
-                    elif oid in self._sources:
+                    elif oid in self._sources or oid in self._known_source_ids:
                         if op == 0 and len(p) >= 4:  # source.send(mime_type, fd)
                             slen = struct.unpack_from("<I", p, 0)[0]
                             mime = p[4 : 4 + slen - 1].decode("utf-8", "ignore") if slen > 0 else ""
@@ -585,6 +599,7 @@ class WaylandClipboardClient:
             with self._send_lock:
                 self._sock = None
                 self._sources.clear()
+                self._known_source_ids.clear()
             try:
                 sock.close()
             except OSError:
