@@ -427,7 +427,7 @@ class ClipCard(QWidget):
         btn.setProperty("drawerTile", True)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn.clicked.connect(handler)
+        btn.clicked.connect(lambda _checked=False, fn=handler: fn())
         btn.setVisible(False)
         self._drawer_buttons.append((btn, icon_name))
 

@@ -126,6 +126,9 @@ class KlippieDaemon(QObject):
         if item is None:
             return
 
+        # Float the clicked past entry to the top of the UI
+        self._store.bump_to_top(item_id)
+
         # 1. Push exact content silently via ext-data-control-v1 (zero focus grab, zero re-encode!)
         if item.is_image and item.blob_path:
             p = Path(item.blob_path)
@@ -323,6 +326,7 @@ def run_daemon() -> int:
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("klippie")
     app.setQuitOnLastWindowClosed(False)
+    app.setQuitLockEnabled(False)
     icon_file = Path(__file__).resolve().parents[2] / "assets" / "klippie.svg"
     if icon_file.exists():
         app.setWindowIcon(QIcon(str(icon_file)))

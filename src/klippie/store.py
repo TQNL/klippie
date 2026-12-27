@@ -396,6 +396,24 @@ class ClipboardStore:
             updated = self._con.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
             return self._row_to_item(updated) if updated else None
 
+    def bump_to_top(self, item_id: int) -> bool:
+        """Float an existing item to the very top of history (preserving pin state)."""
+        with self._lock:
+            row = self._con.execute("SELECT id, created_at FROM items WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return False
+            top = self._con.execute(
+                "SELECT id, created_at FROM items ORDER BY created_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+            if top and int(top["id"]) == item_id:
+                return False
+            max_ts = float(top["created_at"]) if top else 0.0
+            new_ts = max(time.time(), max_ts + 0.001)
+            self._con.execute("UPDATE items SET created_at = ? WHERE id = ?", (new_ts, item_id))
+            self._con.commit()
+            self._bump_history_gen()
+            return True
+
     def toggle_pin(self, item_id: int) -> bool | None:
         with self._lock:
             row = self._con.execute("SELECT pinned FROM items WHERE id = ?", (item_id,)).fetchone()
